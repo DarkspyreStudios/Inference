@@ -553,6 +553,67 @@ public sealed class DirectCodexTests
         Assert.Equal("AQID", image["result"]!.GetValue<string>());
     }
 
+    private const string SearchReply = """
+        data: {"type":"response.output_item.added","output_index":0,"item":{"type":"web_search_call","id":"ws","status":"in_progress"}}
+
+        data: {"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"ws","status":"completed","action":{"type":"search","query":"ohio star","sources":[{"url":"https://source.test/page","title":"Source"}]}}}
+
+        data: {"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"Found it.","annotations":[{"type":"url_citation","url":"https://cited.test/page","title":"Cited"}]}]}}
+
+        data: {"type":"response.completed","response":{"status":"completed","output":[],"id":"r"}}
+
+        """;
+
+    /// <summary>On a subscription and on OpenAI's endpoint, web search is offered and sent with the image tool, and its
+    /// sources, citations and retained call reach the caller.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WebSearchIsSentReportedAndReplayed(bool codex)
+    {
+        using var handler = new Handler(_ => Sse(SearchReply));
+        using var http = new HttpClient(handler);
+        ResponsesLlmClientBase client = codex ? new OpenAiCodexLlmClient(http) : new OpenAiResponsesLlmClient(http);
+        LlmConnection connection = codex ? Connection() : OpenAiConnection("https://api.openai.com/v1");
+        Assert.Contains(LlmHostedToolKind.WebSearch, client.GetCapabilities(connection, "model").HostedTools);
+
+        List<LlmStreamEvent> events = await Read(client.StreamAsync(connection, Request() with
+        {
+            HostedTools = [new LlmWebSearchTool(["source.test"]), new LlmImageGenerationTool()]
+        }));
+
+        JsonNode sent = JsonNode.Parse(handler.Body!)!;
+        JsonNode search = sent["tools"]!.AsArray().Single(tool => tool!["type"]!.GetValue<string>() == "web_search")!;
+        Assert.Equal("source.test", search["filters"]!["allowed_domains"]![0]!.GetValue<string>());
+        Assert.Contains(sent["tools"]!.AsArray(), tool => tool!["type"]!.GetValue<string>() == "image_generation");
+        Assert.Contains(sent["include"]!.AsArray(), entry => entry!.GetValue<string>() == "web_search_call.action.sources");
+        LlmHostedSearchOutput output = Assert.IsType<LlmHostedSearchOutput>(
+            Assert.Single(events.OfType<LlmHostedToolCallCompletedEvent>()).Call.Output);
+        Assert.Equal("https://source.test/page", Assert.Single(output.Sources!).Url);
+        Assert.Equal("https://cited.test/page", Assert.Single(events.OfType<LlmCitationEvent>()).Citation.Url);
+        LlmChatResult first = Assert.Single(events.OfType<LlmChatCompletionEvent>()).Result;
+        Assert.Equal("https://cited.test/page", Assert.Single(first.Citations).Url);
+
+        handler.Response = _ => Sse(Completed);
+        _ = await Complete(client, connection, Request() with
+        {
+            Messages = [new("user", "Search"),
+                new("assistant", first.Text) { ContinuationState = first.ContinuationState }, new("user", "Again")]
+        });
+        Assert.Contains(JsonNode.Parse(handler.Body!)!["input"]!.AsArray(),
+            item => item!["type"]?.GetValue<string>() == "web_search_call");
+    }
+
+    /// <summary>A custom OpenAI-compatible endpoint is not asked for a web search it may not run.</summary>
+    [Fact]
+    public void WebSearchIsNotOfferedOnACustomEndpoint()
+    {
+        using var http = new HttpClient(new Handler(_ => Sse(Completed)));
+        var client = new OpenAiResponsesLlmClient(http);
+        Assert.DoesNotContain(LlmHostedToolKind.WebSearch,
+            client.GetCapabilities(OpenAiConnection("http://local.test/v1"), "model").HostedTools);
+    }
+
     /// <summary>Text full of characters the wire JSON escapes, such as a tool result holding JSON, is counted as the
     /// model reads it, not as its escape sequences.</summary>
     [Fact]

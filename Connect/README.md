@@ -238,7 +238,7 @@ in its own message by the attachment notice, so any history opens.
 
 | Member | Codex | OpenAI API | Claude | Antigravity | Grok |
 | --- | --- | --- | --- | --- | --- |
-| HostedTools | ImageGeneration | ImageGeneration; on `api.openai.com` also WebSearch, CodeExecution, DocumentSearch, RemoteMcp | none | none | ImageGeneration, WebSearch, SocialSearch, CodeExecution, DocumentSearch, RemoteMcp |
+| HostedTools | ImageGeneration, WebSearch | ImageGeneration; on `api.openai.com` also WebSearch, CodeExecution, DocumentSearch, RemoteMcp | none | none | ImageGeneration, WebSearch, SocialSearch, CodeExecution, DocumentSearch, RemoteMcp |
 | SupportsShellTools | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported |
 | SupportsContextCapture, SupportsContextReplacement | Supported | Supported | Unsupported | Unsupported | Supported |
 | SupportsContextStatus | Supported | Supported | Supported | Supported | Supported |
@@ -367,8 +367,10 @@ selection, so the image is not sent again as an attachment: the next Codex or Op
 
 **Hosted search.** `HostedTools` can also ask for web search (`LlmWebSearchTool`), X search (`LlmSocialSearchTool`),
 code execution (`LlmCodeExecutionTool`), document search over stored collections (`LlmDocumentSearchTool`) and a
-remote MCP server (`LlmRemoteMcpTool`). The OpenAI API offers all of them except X search on `api.openai.com`; a kind
-the model's `HostedTools` lacks is refused with its name, such as `This route does not implement X search.`. The
+remote MCP server (`LlmRemoteMcpTool`). The OpenAI API offers all of them except X search on `api.openai.com`, and a
+ChatGPT subscription connection offers web search through the same shared wire entry and retains its `web_search_call`
+items for replay. A custom OpenAI-compatible endpoint offers image generation only, because web search depends on the
+service behind it. A kind the model's `HostedTools` lacks is refused with its name, such as `This route does not implement X search.`. The
 shared Responses client writes one wire tool per hosted tool through `WriteHostedTool`, in OpenAI's shape:
 
 | Tool | Wire entry |
@@ -5717,6 +5719,8 @@ dotnet run --project tools/Darkspyre.Inference.Connect.ConsoleTester -- managed-
 
 The first checks direct tools, attachments and state replay. The second checks the managed loop,
 JSON capture/reopen, fork and low-cap host compaction. Use a model returned by `models`.
+`codex-hosted-probe` sends web search and image generation in one request, prints the sources and citations it
+received, and replays the result in a follow-up request.
 The `agent` command accepts `--max-model-iterations` as a positive integer. It passes that cap to
 the existing managed execution policy. Omission keeps the library defaults. Other commands reject
 the option, and native sessions reject managed execution options. A model iteration includes a

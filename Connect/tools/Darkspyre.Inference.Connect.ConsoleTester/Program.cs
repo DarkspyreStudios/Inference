@@ -94,6 +94,9 @@ internal static class Program
                 "codex-probe" when invocation.Provider.Transport == LlmTransport.OpenAiCodex =>
                     await CodexProtocolProbe.RunAsync(llms, invocation.Provider.ConnectionId,
                         ParsePromptOptions(invocation.CommandArguments).Model, cancellation.Token),
+                "codex-hosted-probe" when invocation.Provider.Transport == LlmTransport.OpenAiCodex =>
+                    await CodexProtocolProbe.RunHostedAsync(llms, invocation.Provider.ConnectionId,
+                        ParsePromptOptions(invocation.CommandArguments).Model, cancellation.Token),
                 "managed-probe" when invocation.Provider.Transport == LlmTransport.OpenAiCodex =>
                     await ManagedAgentProbe.RunAsync(agent, invocation.Provider.ConnectionId,
                         ParsePromptOptions(invocation.CommandArguments).Model, cancellation.Token),
@@ -906,6 +909,7 @@ internal static class Program
               darkspyre-inference-connect-tester agy-probe --provider antigravity [--model <id>] [--case all|text|structured|native-tools|session|resume|controls|cancel] [--repeat 1..20] [--timeout-seconds 1..600]
               darkspyre-inference-connect-tester claude-probe --provider claude [--model <id>] [--case all|cancel|isolation|large-result|return-requests] [--repeat 1..20] [--timeout-seconds 1..600]
               darkspyre-inference-connect-tester codex-probe --provider codex --model <model-id>
+              darkspyre-inference-connect-tester codex-hosted-probe --provider codex --model <model-id>
               darkspyre-inference-connect-tester managed-probe --provider codex --model <model-id>
               darkspyre-inference-connect-tester limit-probe --provider claude [--model <id>]
               darkspyre-inference-connect-tester grok-probe --provider grok [--model <id>] [--case all|strict|hosted-search|fast-tier|compaction|estimate] [--repeat 1..20] [--timeout-seconds 1..600]
