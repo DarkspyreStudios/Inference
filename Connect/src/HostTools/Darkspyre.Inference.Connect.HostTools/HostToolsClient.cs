@@ -68,7 +68,7 @@ public sealed class HostToolsClient : IAsyncDisposable
         using var body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(message, HostToolsProtocol.Json));
         // The host-tools service keeps no store, so no operation of it takes a write lock and none is held back from the
         // connection's requests for one that does.
-        ServiceCallResult result = await _subscription.InvokeAsync(operation, body, deadline, ServiceRequestClass.Read, cancellationToken)
+        ServiceCallResult result = await _subscription.InvokeAsync(operation, body, deadline, ServiceRequestClass.Read, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (result.Status != ServiceResultStatus.Succeeded)
