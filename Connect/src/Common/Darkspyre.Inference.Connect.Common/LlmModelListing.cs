@@ -21,7 +21,8 @@ public sealed record LlmModelListing(IReadOnlyList<LlmModel> Models, bool Suppor
 /// <summary>The owner's pending or completed immutable listing and safe diagnostic.</summary>
 /// <param name="Version">The exact admitted connection version.</param>
 /// <param name="Listed">Whether a listing attempt has completed.</param>
-/// <param name="Listing">Successful facts, or null while pending or after a listing failure.</param>
+/// <param name="Listing">Successful facts. Null while pending, or after a failure when no earlier listing succeeded; a
+/// failed refresh of a connection that once listed keeps the last successful facts.</param>
 /// <param name="Diagnostic">A safe listing or per-model capability diagnostic when one exists.</param>
 public sealed record LlmPublishedModelList(string Version, bool Listed, LlmModelListing? Listing, string? Diagnostic);
 

@@ -1537,7 +1537,9 @@ and the setup editor exposes it as one Default/Enabled/Disabled choice per level
 Anthropic API-key, Gemini API and ChatGPT subscription connections read each model's levels from the
 provider's model catalog, which `LlmModelListCache` keeps. The first capability query or generation on a
 new connection version therefore lists the connection's models once. When that listing fails, the adapter
-uses its own model-family table and the operation proceeds.
+uses its own model-family table and the operation proceeds. A later failed listing for a connection version that
+once listed re-publishes that version's last listing together with the failure diagnostic, so the published rows
+survive a connection that stops answering; only a version whose first listing failed publishes no rows.
 
 Codex also reads `supports_reasoning_summary_parameter` and `input_modalities` from the selected
 model's catalog entry. A false summary flag disables public reasoning and summary requests without
