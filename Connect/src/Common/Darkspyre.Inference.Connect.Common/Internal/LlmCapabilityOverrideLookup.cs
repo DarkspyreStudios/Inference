@@ -28,6 +28,11 @@ internal static class LlmCapabilityOverrideLookup
         connection.ModelCapabilityOverrides.TryGetValue(modelId, out LlmCapabilityOverrides? overrides)
             ? overrides.MaxContextTokens : null;
 
+    /// <summary>The thinking cap set for the model on this connection, or null.</summary>
+    internal static int? ThinkingTokenBudget(LlmConnection connection, string modelId) =>
+        connection.ModelCapabilityOverrides.TryGetValue(modelId, out LlmCapabilityOverrides? overrides)
+            ? overrides.ThinkingTokenBudget : null;
+
     /// <summary>True when the connection override or the model's override sets the selected value.</summary>
     public static bool Overrides(LlmConnection connection, string? modelId, Func<LlmCapabilityOverrides, object?> selector) =>
         (connection.CapabilityOverrides is { } overrides && selector(overrides) is not null)

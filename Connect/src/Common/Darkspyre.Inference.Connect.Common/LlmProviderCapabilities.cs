@@ -292,6 +292,10 @@ public sealed record LlmCapabilityOverrides
     /// value and what refusals taught (B6). Meaningful only in ModelCapabilityOverrides.</summary>
     public long? MaxContextTokens { get; init; }
 
+    /// <summary>The most tokens the model may think per request on this connection; null sends no cap.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public int? ThinkingTokenBudget { get; init; }
+
     /// <summary>Supported offers the model's service tiers and sends the chosen tier; Unsupported offers none and sends
     /// none. Null takes the transport's default (B13).</summary>
     public InferenceSupport? SupportsServiceTiers { get; init; }
