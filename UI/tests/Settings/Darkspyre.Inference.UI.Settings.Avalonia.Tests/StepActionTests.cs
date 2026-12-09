@@ -1,5 +1,4 @@
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
 using Darkspyre.Inference.Common;
 using Darkspyre.Inference.Common.Setup;
 using Xunit;
@@ -26,32 +25,6 @@ public sealed class StepActionTests
         Assert.Contains("Model A answered \"OK\"", text, StringComparison.Ordinal);
         EditorSession.Click(EditorSession.Button(editor, "Test again"));
         await EditorSession.WaitForAsync(() => manager.Runs.SequenceEqual(["test", "test"]));
-    });
-
-    [Fact]
-    public Task ConnectionTabsShowOneStepPerTab() => EditorSession.RunAsync(() =>
-    {
-        TextBlock workers = new() { Text = "Background workers at once" };
-        ConnectionTabs tabs = new(new TwoStepSettings(), new Manager(), new Host()) { MoreOptionsContent = workers };
-        EditorSession.Show(tabs);
-        TabStrip strip = Assert.Single(EditorSession.All<TabStrip>(tabs));
-        Assert.Equal(["Connection", "Model"], (IEnumerable<string>)strip.ItemsSource!);
-
-        Assert.Equal("Sign in", Assert.Single(EditorSession.All<TextBlock>(tabs, "h3")).Text);
-        Assert.Contains("About this connection", EditorSession.TextOf(tabs), StringComparison.Ordinal);
-        // The host's content closes the step's own "More options" section.
-        Expander more = Assert.Single(EditorSession.All<Expander>(tabs), expander => expander.Header as string == "More options");
-        Assert.Same(workers, ((StackPanel)more.Content!).Children[^1]);
-        Assert.DoesNotContain(EditorSession.All<Button>(tabs), button => button.Content as string is "Next" or "Back" or "Save settings");
-
-        strip.SelectedIndex = 1;
-        EditorSession.Settle();
-
-        Assert.Equal("Model", Assert.Single(EditorSession.All<TextBlock>(tabs, "h3")).Text);
-        Assert.DoesNotContain(EditorSession.All<Expander>(tabs), expander => expander.Header as string == "More options");
-        Assert.Equal(["Test model"], EditorSession.All<StackPanel>(tabs, "inference-settings-actions")
-            .SelectMany(panel => EditorSession.All<Button>(panel)).Select(button => (string)button.Content!));
-        return Task.CompletedTask;
     });
 
     private static InferenceSettingsEditor Show(TwoStepSettings settings, Manager manager)

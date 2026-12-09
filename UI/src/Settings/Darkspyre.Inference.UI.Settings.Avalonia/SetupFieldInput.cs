@@ -23,6 +23,8 @@ public sealed class SetupFieldInput : UserControl
     private readonly SetupEditorInputState inputs;
     private readonly Func<SetupEditResult, Task> edited;
     private readonly Func<SetupFieldInput, Task>? chosen;
+    private readonly ModelSwitches? switches;
+    private readonly Action<SetupNotice>? notice;
     private readonly bool sensitiveInput;
     private readonly CancellationTokenSource lifetime = new();
     private readonly TextBlock error = Text(string.Empty, "inference-settings-field-error");
@@ -51,6 +53,7 @@ public sealed class SetupFieldInput : UserControl
     private TextBlock? secretState;
     private Button? browse;
     private Button? replace;
+    private ModelTableView? modelTable;
     // Choice loading.
     private List<SetupChoice> choices = [];
     private string? continuation;
@@ -72,8 +75,11 @@ public sealed class SetupFieldInput : UserControl
     /// <param name="sensitiveInput">True masks a text field's input and keeps the typed text when the field is redrawn.</param>
     /// <param name="chosen">Receives the input after a choice is picked from the list, or typed and committed, and applied.
     /// Text typed into the manual box applies on each change and does not count as a choice.</param>
+    /// <param name="switches">The host's switches for a models table's On column; null hides the column.</param>
+    /// <param name="notice">Raises a models table's switch message to the editor.</param>
     internal SetupFieldInput(SetupField field, InferenceSettings settings, IInferenceSettingsManager manager, IAvaloniaSettingsInteractionHost host,
-        SetupEditorInputState inputs, Func<SetupEditResult, Task> edited, bool sensitiveInput = false, Func<SetupFieldInput, Task>? chosen = null)
+        SetupEditorInputState inputs, Func<SetupEditResult, Task> edited, bool sensitiveInput = false, Func<SetupFieldInput, Task>? chosen = null,
+        ModelSwitches? switches = null, Action<SetupNotice>? notice = null)
     {
         this.field = field;
         this.settings = settings;
@@ -82,6 +88,8 @@ public sealed class SetupFieldInput : UserControl
         this.inputs = inputs;
         this.edited = edited;
         this.chosen = chosen;
+        this.switches = switches;
+        this.notice = notice;
         this.sensitiveInput = sensitiveInput;
         this.error.IsVisible = false;
         this.Classes.Add("inference-settings-field");
@@ -151,6 +159,7 @@ public sealed class SetupFieldInput : UserControl
         this.disposed = true;
         this.lifetime.Cancel();
         this.choiceCancellation?.Cancel();
+        this.modelTable?.Release();
         foreach (SetupFieldInput child in this.children.Values) child.Release();
     }
 
@@ -169,6 +178,15 @@ public sealed class SetupFieldInput : UserControl
             StackPanel group = new() { Spacing = 14 };
             group.Classes.Add("inference-settings-repeatable");
             return group;
+        }
+        if (this.field is SetupModelTableField)
+        {
+            // The models table is the field's whole view; its rows carry the controls, so no label wraps it.
+            this.modelTable = new ModelTableView((SetupModelTableField)this.field, this.settings, this.manager, this.switches, this.notice, this.edited, this.ApplyAsync);
+            StackPanel layout = new() { Spacing = 4 };
+            layout.Children.Add(this.modelTable);
+            layout.Children.Add(this.error);
+            return layout;
         }
         if (this.field is SetupBooleanField)
         {
@@ -380,6 +398,9 @@ public sealed class SetupFieldInput : UserControl
                 case SetupRepeatableGroupField group:
                     this.RenderGroup(group, unavailable);
                     break;
+                case SetupModelTableField table:
+                    this.modelTable!.Update(table, unavailable);
+                    break;
                 case SetupBooleanField value:
                     this.boolean!.IsChecked = value.Value;
                     this.boolean.IsEnabled = !unavailable;
@@ -401,7 +422,8 @@ public sealed class SetupFieldInput : UserControl
                         _ => secretField.HasValue ? "A secret is saved." : "No secret is saved.",
                     };
                     if (this.secret!.Text != this.Input.Secret) this.secret.Text = this.Input.Secret;
-                    this.secret.IsEnabled = !unavailable;
+                    // While busy the secret input becomes read only and stays enabled, so it keeps focus.
+                    this.secret.IsReadOnly = unavailable;
                     this.replace!.IsEnabled = !unavailable && !(secretField.Description.IsRequired && this.Input.Secret.Length == 0);
                     foreach (Button action in ((StackPanel)this.secret.Parent!).Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<Button>()))
                         action.IsEnabled = !unavailable;
@@ -410,7 +432,8 @@ public sealed class SetupFieldInput : UserControl
                     if (this.text is not null)
                     {
                         if (this.text.Text != this.Value) this.text.Text = this.Value;
-                        this.text.IsEnabled = !unavailable;
+                        // While busy a text input becomes read only and stays enabled, so it keeps focus.
+                        this.text.IsReadOnly = unavailable;
                     }
                     this.browse?.IsEnabled = !unavailable && !this.picking;
                     break;

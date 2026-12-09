@@ -83,10 +83,10 @@ public sealed class SetupNumberInput<T> : UserControl where T : struct, INumber<
     /// <summary>Raised on each input or step with the text, its parsed value and any error.</summary>
     public event EventHandler<SetupNumberEdit<T>>? Edited;
 
-    /// <summary>Shows <paramref name="text"/>; <paramref name="isDisabled"/> disables the box and both buttons; <paramref name="isInvalid"/> draws the error border.</summary>
-    public void Show(string text, bool isDisabled, bool isInvalid)
+    /// <summary>Shows <paramref name="text"/>; <paramref name="isReadOnly"/> makes the box read only, so it keeps focus while the editor is busy, and disables both buttons; <paramref name="isInvalid"/> draws the error border.</summary>
+    public void Show(string text, bool isReadOnly, bool isInvalid)
     {
-        this.disabled = isDisabled;
+        this.disabled = isReadOnly;
         this.invalid = isInvalid;
         this.shown = text;
         if (this.box.Text != text)
@@ -95,10 +95,11 @@ public sealed class SetupNumberInput<T> : UserControl where T : struct, INumber<
             this.box.Text = text;
             this.syncing = false;
         }
-        this.box.IsEnabled = !isDisabled;
+        // The box becomes read only instead of disabled, so it keeps focus while the editor is busy; the step buttons stay disabled.
+        this.box.IsReadOnly = isReadOnly;
         this.box.Classes.Set("invalid", isInvalid);
-        this.decrease.IsEnabled = !isDisabled && this.CanStep(false);
-        this.increase.IsEnabled = !isDisabled && this.CanStep(true);
+        this.decrease.IsEnabled = !isReadOnly && this.CanStep(false);
+        this.increase.IsEnabled = !isReadOnly && this.CanStep(true);
     }
 
     /// <summary>The edit that <paramref name="text"/> makes: its value and, when it is not accepted, the reason.</summary>

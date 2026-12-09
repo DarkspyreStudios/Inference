@@ -29,6 +29,16 @@
     <Setter Property="Margin" Value="4,0" />
   </Style>
 
+  <!-- The models table: column headings read as labels, and a row that is on but not effective fades. -->
+  <Style Selector="TextBlock.inference-settings-table-head">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource color-muted-foreground.brush}" />
+  </Style>
+  <Style Selector=":is(Control).switched-off">
+    <Setter Property="Opacity" Value="0.5" />
+  </Style>
+
   <!-- Status, tag and checklist chips: success, warning or neutral. -->
   <Style Selector="ContentControl.inference-settings-chip">
     <Setter Property="Background" Value="{DynamicResource color-muted.brush}" />
