@@ -458,14 +458,38 @@ public sealed class SetupFieldInput : UserControl
         List<string>? previousRowIds = this.renderedRowIds;
         if (previousRowIds is not null && rowIds.SequenceEqual(previousRowIds))
         {
-            // The same rows: each child view takes its latest state in place, so no field leaves the window while it is used.
-            foreach (SetupFieldRow row in group.Rows)
+            // Reconcile the fields within each kept row without detaching unchanged controls.
+            HashSet<string> currentKeys = new(StringComparer.Ordinal);
+            WrapPanel[] lines = [.. layout.Children.OfType<WrapPanel>()];
+            for (int rowIndex = 0; rowIndex < group.Rows.Count; rowIndex++)
             {
+                SetupFieldRow row = group.Rows[rowIndex];
+                WrapPanel line = lines[rowIndex];
+                List<SetupFieldInput> wanted = [];
                 foreach (SetupField child in row.Fields.Where(item => item.Description.IsVisible))
                 {
-                    if (this.children.TryGetValue(row.Id + "/" + child.Description.Id, out SetupFieldInput? childView))
-                        childView.Update(child, this.editVersion, this.issues, this.disabled);
+                    string key = row.Id + "/" + child.Description.Id;
+                    currentKeys.Add(key);
+                    if (!this.children.TryGetValue(key, out SetupFieldInput? childView))
+                        this.children[key] = childView = new SetupFieldInput(child, this.settings, this.manager, this.host, this.inputs, this.edited);
+                    childView.MinWidth = 224;
+                    childView.Update(child, this.editVersion, this.issues, this.disabled);
+                    wanted.Add(childView);
                 }
+                foreach (SetupFieldInput old in line.Children.OfType<SetupFieldInput>().Where(view => !wanted.Contains(view)).ToArray())
+                    line.Children.Remove(old);
+                for (int index = 0; index < wanted.Count; index++)
+                {
+                    SetupFieldInput view = wanted[index];
+                    if (line.Children.IndexOf(view) == index) continue;
+                    (view.Parent as Panel)?.Children.Remove(view);
+                    line.Children.Insert(index, view);
+                }
+            }
+            foreach (string gone in this.children.Keys.Where(key => !currentKeys.Contains(key)).ToArray())
+            {
+                this.children[gone].Release();
+                this.children.Remove(gone);
             }
             foreach (var element in layout.Children)
             {

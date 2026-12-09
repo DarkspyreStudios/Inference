@@ -220,6 +220,7 @@ internal sealed class ModelTableView : UserControl
         foreach (SetupModelRow model in this.field.Rows)
         {
             ModelRowView row = kept.TryGetValue(model.ModelId, out ModelRowView? existing) ? existing : this.BuildRow(model);
+            if (existing is not null) this.UpdateRow(row, model);
             this.rowsPanel.Children.Add(row.Line);
             this.rows[row.ModelId] = row;
             this.rowOrder.Add(row.ModelId);
@@ -349,7 +350,9 @@ internal sealed class ModelTableView : UserControl
         this.refreshing = true;
         try
         {
-            SetupEditResult result = await this.manager.LoadModelsAsync(this.settings, refresh: true, this.lifetime.Token);
+            Task<SetupEditResult> loading = this.manager.LoadModelsAsync(this.settings, refresh: true, this.lifetime.Token);
+            if (!this.released) await this.edited(SetupEditResult.Applied);
+            SetupEditResult result = await loading;
             if (!this.released) await this.edited(result);
         }
         catch (OperationCanceledException) { }
