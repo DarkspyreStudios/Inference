@@ -30,6 +30,8 @@ public sealed class SetupFieldInput : UserControl
     private readonly TextBlock error = Text(string.Empty, "inference-settings-field-error");
     private readonly ContentControl body = new();
     private readonly Dictionary<string, SetupFieldInput> children = new(StringComparer.Ordinal);
+    // The row ids from the last RenderGroup draw; null until the first draw, so the first draw builds the panel.
+    private List<string>? renderedRowIds;
     private SetupField field;
     private IReadOnlyList<SetupIssue> issues = [];
     private long editVersion;
@@ -452,6 +454,29 @@ public sealed class SetupFieldInput : UserControl
     private void RenderGroup(SetupRepeatableGroupField group, bool unavailable)
     {
         StackPanel layout = (StackPanel)this.Content!;
+        List<string> rowIds = [.. group.Rows.Select(row => row.Id)];
+        List<string>? previousRowIds = this.renderedRowIds;
+        if (previousRowIds is not null && rowIds.SequenceEqual(previousRowIds))
+        {
+            // The same rows: each child view takes its latest state in place, so no field leaves the window while it is used.
+            foreach (SetupFieldRow row in group.Rows)
+            {
+                foreach (SetupField child in row.Fields.Where(item => item.Description.IsVisible))
+                {
+                    if (this.children.TryGetValue(row.Id + "/" + child.Description.Id, out SetupFieldInput? childView))
+                        childView.Update(child, this.editVersion, this.issues, this.disabled);
+                }
+            }
+            foreach (var element in layout.Children)
+            {
+                if (element is Button rowButton) rowButton.IsEnabled = !unavailable;
+                else if (element is Panel rowLine)
+                    foreach (Button remove in rowLine.Children.OfType<Button>()) remove.IsEnabled = !unavailable;
+            }
+            return;
+        }
+        // The row sequence changed, or this is the first draw: rebuild the panel, keeping each row's child views.
+        this.renderedRowIds = rowIds;
         layout.Children.Clear();
         layout.Children.Add(Text(group.Description.DisplayName, "label"));
         HashSet<string> live = new(StringComparer.Ordinal);
@@ -471,7 +496,7 @@ public sealed class SetupFieldInput : UserControl
                 line.Children.Add(view);
             }
             string id = row.Id;
-            Button remove = InferenceSettingsEditor.Button("Remove row", "ghost", () => this.ApplyAsync(group.Remove(id)));
+            Button remove = InferenceSettingsEditor.Button("Remove row", "ghost", () => this.ApplyAsync(((SetupRepeatableGroupField)this.field).Remove(id)));
             remove.IsEnabled = !unavailable;
             remove.VerticalAlignment = VerticalAlignment.Bottom;
             line.Children.Add(remove);
@@ -482,7 +507,7 @@ public sealed class SetupFieldInput : UserControl
             this.children[gone].Release();
             this.children.Remove(gone);
         }
-        Button add = InferenceSettingsEditor.Button("Add row", "outline", () => this.ApplyAsync(group.Add()));
+        Button add = InferenceSettingsEditor.Button("Add row", "outline", () => this.ApplyAsync(((SetupRepeatableGroupField)this.field).Add()));
         add.IsEnabled = !unavailable;
         add.HorizontalAlignment = HorizontalAlignment.Left;
         layout.Children.Add(add);
@@ -534,7 +559,7 @@ public sealed class SetupFieldInput : UserControl
         this.choiceActions!.Children.Clear();
         if (choice.Capabilities.SupportsRefresh != InferenceSupport.Unsupported)
         {
-            Button refresh = InferenceSettingsEditor.Button("Refresh choices", "ghost", () => this.LoadChoicesAsync(reset: true));
+            Button refresh = InferenceSettingsEditor.Button("Refresh choices", "ghost", () => this.LoadChoicesAsync(reset: true, refresh: true));
             refresh.IsEnabled = !this.loading && !unavailable;
             this.choiceActions.Children.Add(refresh);
         }
@@ -665,7 +690,7 @@ public sealed class SetupFieldInput : UserControl
 
     private Task LoadMoreAsync() => this.loading || this.loadedVersion != this.editVersion ? Task.CompletedTask : this.LoadChoicesAsync(reset: false);
 
-    private async Task LoadChoicesAsync(bool reset)
+    private async Task LoadChoicesAsync(bool reset, bool refresh = false)
     {
         long generation = ++this.choiceGeneration;
         this.choiceCancellation?.Cancel();
@@ -698,7 +723,7 @@ public sealed class SetupFieldInput : UserControl
             }
             if (!IsCurrent()) return;
             SetupChoicePage page = await this.manager.QueryChoicesAsync(this.settings, choice.Description.Id, new(query, after,
-                choice.Capabilities.SupportsPaging != InferenceSupport.Unsupported ? 50 : 200), cancellation.Token);
+                choice.Capabilities.SupportsPaging != InferenceSupport.Unsupported ? 50 : 200, refresh), cancellation.Token);
             if (!IsCurrent()) return;
             if (page.State == SetupChoiceState.Completed)
             {
