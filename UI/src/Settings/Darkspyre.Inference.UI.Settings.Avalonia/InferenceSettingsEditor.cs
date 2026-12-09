@@ -20,6 +20,7 @@ public sealed class InferenceSettingsEditor : UserControl
     private readonly IInferenceSettingsStatusSource? statusSource;
     private readonly SetupEditorInputState inputs = new();
     private readonly Dictionary<string, SetupFieldInput> fields = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ContentControl> formActions = new(StringComparer.Ordinal);
     private readonly HashSet<string> openSections = new(StringComparer.Ordinal);
     private SetupFieldInput? callback;
     private SetupEditorState? lastPublishedState;
@@ -418,6 +419,11 @@ public sealed class InferenceSettingsEditor : UserControl
             this.fields[gone].Release();
             this.fields.Remove(gone);
         }
+        if (form is not null)
+            foreach (SetupFormBlock block in form.Blocks)
+                if (this.formActions.TryGetValue(block.Id, out ContentControl? region))
+                    region.Content = this.Actions(block.ActionIds.Select(id => this.settings.Actions.FirstOrDefault(action => action.Id == id))
+                        .OfType<SetupActionDescriptor>());
     }
 
     // One edit form: each block's title and description, its groups, and the block's actions at its end.
@@ -425,15 +431,16 @@ public sealed class InferenceSettingsEditor : UserControl
     {
         StackPanel view = new() { Spacing = 18 };
         view.Classes.Add("inference-settings-form");
+        this.formActions.Clear();
         foreach (SetupFormBlock block in form.Blocks)
         {
             StackPanel blockView = new() { Spacing = 12 };
             blockView.Children.Add(SetupFieldInput.Text(block.Title, "h3"));
             if (!string.IsNullOrWhiteSpace(block.Description)) blockView.Children.Add(SetupFieldInput.Text(block.Description));
             foreach (SetupFormGroup group in block.Groups) blockView.Children.Add(this.FormGroup(group, live));
-            SetupActionDescriptor[] actions = [.. block.ActionIds
-                .Select(id => this.settings.Actions.FirstOrDefault(action => action.Id == id)).OfType<SetupActionDescriptor>()];
-            if (actions.Length > 0) blockView.Children.Add(this.Actions(actions));
+            ContentControl actionRegion = new();
+            this.formActions[block.Id] = actionRegion;
+            blockView.Children.Add(actionRegion);
             view.Children.Add(blockView);
         }
         return view;
@@ -831,21 +838,29 @@ public sealed class InferenceSettingsEditor : UserControl
 
     private async Task RunActionAsync(SetupActionDescriptor action)
     {
+        if (this.closed || this.Busy || !action.IsEnabled) return;
+        this.running = true;
+        this.Changed();
         bool authorized;
         try { authorized = await this.host.AuthorizeAsync(action.DisplayName, action.SideEffects); }
         catch (Exception error)
         {
+            this.running = false;
             this.actionResult = Failed("authorization-failed", "The host could not authorize the action", error);
             this.Changed();
             return;
         }
-        if (!authorized || this.closed) return;
+        if (!authorized || this.closed)
+        {
+            this.running = false;
+            if (!this.closed) this.Changed();
+            return;
+        }
         using CancellationTokenSource cancellation = new();
         this.actionCancellation = cancellation;
         this.progress = null;
         this.actionResult = null;
         this.resultAction = action;
-        this.running = true;
         this.Changed();
         Progress<SetupProgress> reported = new(value => Dispatcher.UIThread.Post(() =>
         {
