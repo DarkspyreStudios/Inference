@@ -511,9 +511,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     {
         _draft.ModelCapabilityOverrides.TryGetValue(modelId, out LlmCapabilityOverrides? overrides);
         return new(modelId, ModelNames.GetValueOrDefault(modelId) ?? modelId, false, modelId == _model,
-            LimitChoice(overrides?.MaxContextTokens,
-                overrides?.MaxContextTokens is { } maximum ? "Default (" + FormatTokens(maximum) + ")" : "Default",
-                LimitOptions(4096, overrides?.MaxContextTokens ?? 1048576)),
+            LimitChoice(overrides?.MaxContextTokens, "Default", LimitOptions(4096, 1048576)),
             LimitChoice(overrides?.ThinkingTokenBudget, "No cap",
                 LimitOptions(256, Math.Min(65536, overrides?.MaxContextTokens ?? long.MaxValue))));
     }
