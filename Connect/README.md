@@ -1592,7 +1592,10 @@ The OpenAI API provider's connection settings show **Thinking caps** beside **Co
 non-OpenAI endpoints. Each row stores one model's non-negative token cap in
 `ModelCapabilityOverrides.ThinkingTokenBudget`. Model choices use the connection's model list and allow
 manual entry. Removing a row clears only its cap and preserves the model's other corrections. OpenAI's
-own endpoint hides the group without erasing saved caps.
+own endpoint hides the group without erasing saved caps. The Responses adapter sends a configured cap
+as the top-level `thinking_token_budget` field only to non-OpenAI endpoints, including when the reasoning
+level is unset. The cap is a ceiling over the requested level; the level itself is unchanged. A model
+without a cap sends no budget field.
 
 ## PocketTTS speech
 

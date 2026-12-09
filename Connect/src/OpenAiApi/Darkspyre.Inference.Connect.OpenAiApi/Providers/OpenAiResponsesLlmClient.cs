@@ -258,4 +258,17 @@ internal sealed class OpenAiResponsesLlmClient(HttpClient http)
     protected override bool ReasonsByDefault(LlmConnection connection, string modelId) =>
         OpenAiApiDefinition.Value.ServiceTiers!.IsDefaultOn(connection.Endpoint) && OpenAiModelProfiles.Get(modelId) is { Verified: true, IsReasoning: true };
 
+    /// <summary>Adds the model's thinking cap only for a non-OpenAI endpoint.</summary>
+    protected override JsonObject BuildPayload(LlmConnection connection, LlmChatRequest request,
+        LlmStructuredOutputEnforcement? enforcement, bool stream, LlmResourcePreparation? resources = null)
+    {
+        JsonObject payload = base.BuildPayload(connection, request, enforcement, stream, resources);
+        if (!OpenAiApiDefinition.Value.ServiceTiers!.IsDefaultOn(connection.Endpoint)
+            && request.ModelId is { } modelId
+            && LlmCapabilityOverrideLookup.ThinkingTokenBudget(connection, modelId) is { } budget)
+        {
+            payload["thinking_token_budget"] = budget;
+        }
+        return payload;
+    }
 }
