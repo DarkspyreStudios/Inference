@@ -288,7 +288,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     protected override SetupForm? CreateEditForm()
     {
         List<SetupFormGroup> groups = [new(new("access", "Access", AccessFields()), true)];
-        if (_definition.ServiceTiers is not null) groups.Add(new(new("behaviour", "Behaviour", [ServiceTiersField()])));
+        groups.Add(new(new("behaviour", "Behaviour", _definition.ServiceTiers is not null ? [ServiceTiersField()] : [])));
         if (EmbeddingFields() is { Count: > 0 } embedding) groups.Add(new(new("embedding", "Embedding", embedding)));
         if (UsesChatCompletions || UsesAzure) groups.Add(new(AdvancedCapabilities()));
         return new(

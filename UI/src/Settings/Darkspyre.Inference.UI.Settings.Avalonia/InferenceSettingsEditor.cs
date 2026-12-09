@@ -993,8 +993,13 @@ public sealed record SetupFormSlot(string GroupId, bool AtStart, Control Content
 /// <param name="Read">Reads the switches of the named models; null when none is known.</param>
 /// <param name="Set">Turns the named models on or off; returns what the person is told when the change was not written, or null.</param>
 public sealed record ModelSwitches(
-    Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyDictionary<string, ModelSwitchState>?>> Read,
+    Func<IReadOnlyList<string>, CancellationToken, Task<ModelSwitchReading?>> Read,
     Func<IReadOnlyList<string>, bool, CancellationToken, Task<string?>> Set);
+
+/// <summary>A connection's state and the named model switches.</summary>
+/// <param name="ConnectionOn">True when the connection is on.</param>
+/// <param name="Models">The named models and their switch states.</param>
+public sealed record ModelSwitchReading(bool ConnectionOn, IReadOnlyDictionary<string, ModelSwitchState> Models);
 
 /// <summary>One model's switch state.</summary>
 /// <param name="On">True when the model's switch is on.</param>

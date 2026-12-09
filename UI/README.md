@@ -6,7 +6,7 @@ Connect, Tensor or a UI framework's DLLs.
 | Package | Holds |
 | --- | --- |
 | `Darkspyre.Inference.UI.Settings.Core` | UI-neutral pieces both editors share: `IInferenceSettingsInteractionHost`, `IInferenceSettingsPathPicker`, `SetupEditorState`, `SetupNumberEdit<T>` and the editor's input state. Namespace `Darkspyre.Inference.UI.Settings`. |
-| `Darkspyre.Inference.UI.Settings.Avalonia` | The Avalonia editor: `InferenceSettingsEditor`, `SetupInstallStatusCard`, `IAvaloniaSettingsInteractionHost` and the form layout's `SetupFormSlot`, `ModelSwitches`, `ModelSwitchState`, `SetupNotice` and `SetupNoticeLevel`. Namespace `Darkspyre.Inference.UI.Settings.Avalonia`. |
+| `Darkspyre.Inference.UI.Settings.Avalonia` | The Avalonia editor: `InferenceSettingsEditor`, `SetupInstallStatusCard`, `IAvaloniaSettingsInteractionHost` and the form layout's `SetupFormSlot`, `ModelSwitches`, `ModelSwitchReading`, `ModelSwitchState`, `SetupNotice` and `SetupNoticeLevel`. Namespace `Darkspyre.Inference.UI.Settings.Avalonia`. |
 | `Darkspyre.Inference.UI.Settings.Blazor` | The Blazor editor, drawn with Lumeo: the `InferenceSettingsEditor` and `ConnectionTabs` components and their field, number input, model pack card, install chip and status card components. Namespace `Darkspyre.Inference.UI.Settings.Blazor`. |
 
 A host references the editor for its UI framework, which brings Core with it.
@@ -137,7 +137,7 @@ The form layout adds four members to the editor:
 
 - `FormSlots` places host controls in a group, at its start or end, as a `SetupFormSlot(GroupId, AtStart, Content)`.
 - `Switches` supplies the On column as a `ModelSwitches(Read, Set)`; `Read` answers each model's
-  `ModelSwitchState(On, Effective)` and `Set` applies the toggle, and null hides the column.
+  `ModelSwitchReading(ConnectionOn, Models)` with each model's `ModelSwitchState(On, Effective)`. `Set` applies a toggle; null `Switches` hides the column. When the connection is off, its model switches and bulk actions are unavailable.
 - `Notice` raises a `SetupNotice(Title, Message, Level)` for a passing action result or a switch message, for the host
   to show as a toast.
 - `SupplementaryContent` shows below the form, as it shows below the step now.

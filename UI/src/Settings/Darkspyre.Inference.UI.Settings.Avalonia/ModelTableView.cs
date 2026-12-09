@@ -29,6 +29,7 @@ internal sealed class ModelTableView : UserControl
     private readonly StackPanel headerHost = new();
     private readonly StackPanel rowsPanel = new() { Spacing = 4 };
     private readonly TextBlock status;
+    private readonly TextBlock connectionNote = SetupFieldInput.Text("This connection is off. Turn it on in the Connections list to change its models.", "inference-settings-help");
     private readonly Button turnOn;
     private readonly Button turnOff;
     private readonly Button refresh;
@@ -37,7 +38,7 @@ internal sealed class ModelTableView : UserControl
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource? switchCancellation;
     private SetupModelListingState listed = SetupModelListingState.NotLoaded;
-    private IReadOnlyDictionary<string, ModelSwitchState>? switchStates;
+    private ModelSwitchReading? switchReading;
     private string columnShape = string.Empty;
     private bool syncing;
     private bool unavailable;
@@ -63,6 +64,7 @@ internal sealed class ModelTableView : UserControl
         this.heading.Children.Add(this.turnOff);
         this.heading.Children.Add(this.refresh);
         this.heading.Children.Add(this.status);
+        this.heading.Children.Add(this.connectionNote);
         this.filter = new TextBox { PlaceholderText = "Filter models" };
         global::Avalonia.Automation.AutomationProperties.SetName(this.filter, "Filter models");
         this.filter.TextChanged += (_, _) => this.ApplyFilter();
@@ -267,15 +269,15 @@ internal sealed class ModelTableView : UserControl
     }
 
     private ModelSwitchState RowSwitch(string modelId) =>
-        this.switchStates is { } states && states.TryGetValue(modelId, out ModelSwitchState? state) ? state : new ModelSwitchState(false, false);
+        this.switchReading?.Models is { } states && states.TryGetValue(modelId, out ModelSwitchState? state) ? state : new ModelSwitchState(false, false);
 
     private void ApplySwitchState(ModelRowView row)
     {
         if (row.Toggle is null) return;
-        if (this.switchStates is { } states && states.TryGetValue(row.ModelId, out ModelSwitchState? state))
+        if (this.switchReading?.Models is { } states && states.TryGetValue(row.ModelId, out ModelSwitchState? state))
         {
             row.Toggle.IsChecked = state.On;
-            row.Toggle.IsEnabled = !this.unavailable;
+            row.Toggle.IsEnabled = !this.unavailable && this.switchReading?.ConnectionOn == true;
             row.Line.Classes.Set("switched-off", state.On && !state.Effective);
         }
         else
@@ -306,10 +308,14 @@ internal sealed class ModelTableView : UserControl
         try
         {
             List<string> ids = [.. this.field.Rows.Select(row => row.ModelId)];
-            IReadOnlyDictionary<string, ModelSwitchState>? states = await switches.Read(ids, cancellation.Token);
+            ModelSwitchReading? reading = await switches.Read(ids, cancellation.Token);
             if (this.released || !ReferenceEquals(this.switchCancellation, cancellation)) return;
-            this.switchStates = states;
-            if (!this.released) Dispatcher.UIThread.Post(this.ApplySwitches);
+            this.switchReading = reading;
+            if (!this.released) Dispatcher.UIThread.Post(() =>
+            {
+                this.ApplySwitches();
+                this.UpdateControls();
+            });
         }
         catch (OperationCanceledException) { }
         catch (Exception) { /* A failed switch read keeps the last known states; the next load or Set reads again. */ }
@@ -321,7 +327,7 @@ internal sealed class ModelTableView : UserControl
 
     private async Task SetAsync(List<string> modelIds, bool on)
     {
-        if (this.unavailable || this.released || this.switches is not { } switches || modelIds.Count == 0) return;
+        if (this.unavailable || this.released || this.switchReading?.ConnectionOn != true || this.switches is not { } switches || modelIds.Count == 0) return;
         string? message = await switches.Set(modelIds, on, this.lifetime.Token);
         if (this.released) return;
         if (message is not null) this.notice?.Invoke(new SetupNotice("Model switches", message, SetupNoticeLevel.Warning));
@@ -377,8 +383,9 @@ internal sealed class ModelTableView : UserControl
 
     private void UpdateControls()
     {
-        this.turnOn.IsEnabled = !this.unavailable;
-        this.turnOff.IsEnabled = !this.unavailable;
+        this.connectionNote.IsVisible = this.switchReading is { ConnectionOn: false };
+        this.turnOn.IsEnabled = !this.unavailable && this.switchReading?.ConnectionOn == true;
+        this.turnOff.IsEnabled = !this.unavailable && this.switchReading?.ConnectionOn == true;
         this.refresh.IsEnabled = !this.unavailable;
         this.filter.IsEnabled = !this.unavailable;
         foreach (ModelRowView row in this.rows.Values) row.Default.IsEnabled = !this.unavailable;
