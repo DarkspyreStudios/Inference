@@ -367,8 +367,9 @@ is empty for a model that takes none. The request normalizer maps the requested 
 the larger of two equally near ones. A model that offers none gets none, and the turn runs. No provider offers a count.
 
 **Per-model limits in the edit form.** Editing a saved connection shows its models as one table
-(`SetupModelTableField`): one row per listed model, then every model that has a saved limit or is the connection's
-model and that the list lacks. A row's context-limit and thinking-cap dropdowns appear when the provider offers
+(`SetupModelTableField`): one row per listed model, then every model that has a saved limit, is the connection's
+model or is named by the host's `LlmSettings.KeptModelIds` and that the list lacks. The host's kept ids are read when
+the table is built and are not saved in the connection. A row's context-limit and thinking-cap dropdowns appear when the provider offers
 them. The context-limit dropdown lists powers of two from 4,096 up to the model's listed `MaxContextTokens`, then
 that maximum when it is not a power of two, or up to 1,048,576 when the model reports none; its first entry is
 "Default (N)" with the listed maximum, or "Default" when none is reported. The thinking-cap dropdown lists powers of

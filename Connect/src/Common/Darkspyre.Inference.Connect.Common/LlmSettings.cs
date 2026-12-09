@@ -136,6 +136,9 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     /// <summary>The task this setup operation tests; it is not persisted on the connection.</summary>
     public InferenceTask SetupTask { get; }
 
+    /// <summary>Host-supplied model ids that keep a table row when the listing omits them; they are not saved.</summary>
+    public Func<IReadOnlyList<string>> KeptModelIds { get; set; } = static () => [];
+
     internal LlmTransport Transport => _draft.Transport;
 
     internal string ModelId => _model;
@@ -483,6 +486,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             if (overrides.MaxContextTokens is not null || overrides.ThinkingTokenBudget is not null) ids.Add(modelId);
         }
         if (!string.IsNullOrWhiteSpace(_model)) ids.Add(_model);
+        ids.UnionWith(this.KeptModelIds());
         List<SetupModelRow> rows = [.. ids.Select(id => listed.TryGetValue(id, out LlmModel? model) ? ModelRow(model) : UnlistedRow(id))];
         return new(new("models", "Models"), ModelListing,
             [.. rows.OrderBy(row => row.DisplayName, StringComparer.Ordinal)],
