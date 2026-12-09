@@ -69,6 +69,9 @@ public sealed record LlmProviderDefinition
     /// <summary>True when the settings show the Context lengths rows.</summary>
     public bool OffersContextLengths { get; init; }
 
+    /// <summary>Whether the settings offer per-model thinking caps for a non-OpenAI endpoint.</summary>
+    public bool OffersThinkingCaps { get; init; }
+
     /// <summary>True when the settings show the embedding Input type and Images switches.</summary>
     public bool OffersEmbeddingOptions { get; init; }
 

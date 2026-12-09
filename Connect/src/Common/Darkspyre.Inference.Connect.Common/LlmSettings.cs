@@ -89,6 +89,10 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     // outside the solution). It moves into that provider's own library when the provider returns to the build.
     private readonly AzureEditorDraft? _azure;
     private readonly List<ContextLengthRow> _contextRows = [];
+    private readonly List<ThinkingCapRow> _thinkingRows = [];
+
+    /// <summary>One Thinking caps row; a complete row sets the model's thinking cap.</summary>
+    private sealed record ThinkingCapRow(string Id, string? ModelId, int? Budget);
 
     /// <summary>One Context lengths row of an OpenAI API connection; a complete row sets the model's context length.</summary>
     private sealed record ContextLengthRow(string Id, string? ModelId, long? Length);
@@ -133,6 +137,10 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             .Where(pair => pair.Value.MaxContextTokens is not null)
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => new ContextLengthRow(Guid.NewGuid().ToString("N"), pair.Key, pair.Value.MaxContextTokens)));
+        _thinkingRows.AddRange(opened.ModelCapabilityOverrides
+            .Where(pair => pair.Value.ThinkingTokenBudget is not null)
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => new ThinkingCapRow(Guid.NewGuid().ToString("N"), pair.Key, pair.Value.ThinkingTokenBudget)));
         Status = new()
         {
             Configured = SetupObservation.Known(existing is not null),
@@ -311,6 +319,8 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         }
         if (_definition.ServiceTiers is not null) fields.Add(ServiceTiersField());
         if (_definition.OffersContextLengths) fields.Add(ContextLengthsField());
+        if (_definition.OffersThinkingCaps && !_definition.ServiceTiers!.IsDefaultOn(_draft.Endpoint))
+            fields.Add(ThinkingCapsField());
         if (_definition.OffersEmbeddingOptions)
         {
             LlmEmbeddingConfiguration embedding = _draft.Embedding ?? new();
@@ -494,6 +504,62 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         foreach ((string model, long length) in lengths)
         {
             overrides[model] = (overrides.GetValueOrDefault(model) ?? new()) with { MaxContextTokens = length };
+        }
+        _draft = _draft with { ModelCapabilityOverrides = overrides };
+    }
+
+    /// <summary>The per-model thinking caps for this connection.</summary>
+    private SetupRepeatableGroupField ThinkingCapsField() => new(new("thinking-caps", "Thinking caps")
+    {
+        HelpText = "A model given a cap here stops thinking after that many tokens on each request. A model left out has no cap."
+    },
+        _thinkingRows.Select(row => new SetupFieldRow(row.Id,
+        [
+            new SetupChoiceField(new("thinking-model-" + row.Id, "Model"), row.ModelId ?? string.Empty, string.Empty,
+                value => Edit(() => SetThinkingRow(row.Id, current => current with
+                { ModelId = string.IsNullOrWhiteSpace(value) ? null : value.Trim() })),
+                true, SetupSideEffect.Network, SetupChoiceCapabilities.Searchable),
+            new SetupIntegerField(new("thinking-cap-" + row.Id, "Thinking cap (tokens)"), row.Budget, null,
+                value =>
+                {
+                    if (value is < 0 or > int.MaxValue)
+                        return new(SetupEditState.Invalid, [new("thinking-cap-invalid", "Enter a whole number of tokens from 0 to 2147483647.", "thinking-cap-" + row.Id)]);
+                    return Edit(() => SetThinkingRow(row.Id, current => current with { Budget = (int?)value }));
+                }, 0, int.MaxValue)
+        ])).ToArray(),
+        () => Edit(() => _thinkingRows.Add(new(Guid.NewGuid().ToString("N"), null, null))),
+        rowId => Edit(() =>
+        {
+            if (_thinkingRows.RemoveAll(row => row.Id == rowId) > 0) WriteThinkingCaps();
+        }));
+
+    private void SetThinkingRow(string rowId, Func<ThinkingCapRow, ThinkingCapRow> change)
+    {
+        int index = _thinkingRows.FindIndex(row => row.Id == rowId);
+        if (index < 0) return;
+        _thinkingRows[index] = change(_thinkingRows[index]);
+        WriteThinkingCaps();
+    }
+
+    /// <summary>Rewrites only thinking caps from complete rows, retaining every other model correction.</summary>
+    private void WriteThinkingCaps()
+    {
+        var overrides = new Dictionary<string, LlmCapabilityOverrides>(_draft.ModelCapabilityOverrides, StringComparer.Ordinal);
+        var budgets = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (ThinkingCapRow row in _thinkingRows)
+        {
+            if (row is { ModelId: { } model, Budget: { } budget }) budgets[model] = budget;
+        }
+        foreach ((string model, LlmCapabilityOverrides value) in _draft.ModelCapabilityOverrides)
+        {
+            if (value.ThinkingTokenBudget is null || budgets.ContainsKey(model)) continue;
+            LlmCapabilityOverrides cleared = value with { ThinkingTokenBudget = null };
+            if (cleared == new LlmCapabilityOverrides()) overrides.Remove(model);
+            else overrides[model] = cleared;
+        }
+        foreach ((string model, int budget) in budgets)
+        {
+            overrides[model] = (overrides.GetValueOrDefault(model) ?? new()) with { ThinkingTokenBudget = budget };
         }
         _draft = _draft with { ModelCapabilityOverrides = overrides };
     }
@@ -822,6 +888,13 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             if (_contextRows.Where(row => row.ModelId is not null).GroupBy(row => row.ModelId, StringComparer.Ordinal).Any(group => group.Count() > 1))
             { issues.Add(new("context-length-duplicate", "Each model takes one context length.", "context-lengths")); }
         }
+        if (_definition.OffersThinkingCaps && !_definition.ServiceTiers!.IsDefaultOn(_draft.Endpoint))
+        {
+            if (_thinkingRows.Any(row => row.ModelId is null || row.Budget is null))
+            { issues.Add(new("thinking-cap-incomplete", "Enter a model and a thinking cap, or remove the row.", "thinking-caps")); }
+            if (_thinkingRows.Where(row => row.ModelId is not null).GroupBy(row => row.ModelId, StringComparer.Ordinal).Any(group => group.Count() > 1))
+            { issues.Add(new("thinking-cap-duplicate", "Each model takes one thinking cap.", "thinking-caps")); }
+        }
         if (UsesAzure)
         {
             SetupIssue[] azureIssues = _azure!.Validate(_model);
@@ -1021,7 +1094,8 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
                 var regions = await environment.GetRegionsAsync(settings.AwsProfile, cancellationToken).ConfigureAwait(false);
                 Fence(cancellationToken);
                 return InferenceSettings.Page(query, regions);
-            case var modelField when modelField == "model" || modelField.StartsWith("context-model-", StringComparison.Ordinal):
+            case var modelField when modelField == "model" || modelField.StartsWith("context-model-", StringComparison.Ordinal)
+                || modelField.StartsWith("thinking-model-", StringComparison.Ordinal):
                 {
                     // A connection that runs only on its own sign-in's token lists models with that token, never through
                     // its command-line tool's login.

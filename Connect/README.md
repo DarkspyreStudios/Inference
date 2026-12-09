@@ -1588,6 +1588,12 @@ verified reasoning model accepts `temperature` only with `ReasoningLevel = None`
 level counts as reasoning, because these models default to effort `medium`. A model without a table row
 offers `Minimal` to `ExtraHigh` and accepts temperature at any level.
 
+The OpenAI API provider's connection settings show **Thinking caps** beside **Context lengths** for
+non-OpenAI endpoints. Each row stores one model's non-negative token cap in
+`ModelCapabilityOverrides.ThinkingTokenBudget`. Model choices use the connection's model list and allow
+manual entry. Removing a row clears only its cap and preserves the model's other corrections. OpenAI's
+own endpoint hides the group without erasing saved caps.
+
 ## PocketTTS speech
 
 `ITtsClient` accepts `TtsRequest` and returns `TtsResult` with WAV bytes and provenance. Register
