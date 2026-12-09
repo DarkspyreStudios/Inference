@@ -2,8 +2,8 @@
 
 The Avalonia setup editor for Darkspyre.Inference providers. `InferenceSettingsEditor` shows a provider's settings
 object through its settings manager: its fields, validation, status, sign-in panels and setup actions.
-`ConnectionTabs` shows an existing connection on a Connection tab and a Model tab. The host decides where the editor
-appears.
+Set `UseEditForm` and the editor shows a saved connection's `InferenceSettings.EditForm` as one form in place of the
+guided steps. The host decides where the editor appears.
 
 ## Install
 

@@ -6,7 +6,7 @@ Connect, Tensor or a UI framework's DLLs.
 | Package | Holds |
 | --- | --- |
 | `Darkspyre.Inference.UI.Settings.Core` | UI-neutral pieces both editors share: `IInferenceSettingsInteractionHost`, `IInferenceSettingsPathPicker`, `SetupEditorState`, `SetupNumberEdit<T>` and the editor's input state. Namespace `Darkspyre.Inference.UI.Settings`. |
-| `Darkspyre.Inference.UI.Settings.Avalonia` | The Avalonia editor: `InferenceSettingsEditor`, `ConnectionTabs`, `SetupInstallStatusCard` and `IAvaloniaSettingsInteractionHost`. Namespace `Darkspyre.Inference.UI.Settings.Avalonia`. |
+| `Darkspyre.Inference.UI.Settings.Avalonia` | The Avalonia editor: `InferenceSettingsEditor`, `SetupInstallStatusCard`, `IAvaloniaSettingsInteractionHost` and the form layout's `SetupFormSlot`, `ModelSwitches`, `ModelSwitchState`, `SetupNotice` and `SetupNoticeLevel`. Namespace `Darkspyre.Inference.UI.Settings.Avalonia`. |
 | `Darkspyre.Inference.UI.Settings.Blazor` | The Blazor editor, drawn with Lumeo: the `InferenceSettingsEditor` and `ConnectionTabs` components and their field, number input, model pack card, install chip and status card components. Namespace `Darkspyre.Inference.UI.Settings.Blazor`. |
 
 A host references the editor for its UI framework, which brings Core with it.
@@ -120,15 +120,34 @@ shows "Test reply received in 1.4 s", the result's `Message`, and a **Test again
 
 ## Editing an existing connection
 
-`ConnectionTabs` shows a connection's settings on two tabs, "Connection" and "Model", one per step;
-each step's own title is its heading, and no step list or Back and Next buttons show. One editor
-serves both tabs, so typed input and a sign-in in progress carry across them. Its
-`MoreOptionsContent` goes to the Connection tab. `ModelTabContent` (an Avalonia `Control?` init property, a Blazor
-`RenderFragment?` parameter) is host content drawn at the end of the Model tab, below its step, and only while that
-tab is selected. The host frames the tabs with the connection's name
-and saves through `SaveAsync`; `CommitCompleted` reports the result. A refused save selects the tab
-with the problem. `State` and `StateChanged` report the editor's `SetupEditorState`, so the host
-enables its Save from `CanSave` and asks before discarding unsaved changes.
+A saved connection's settings object declares its edit layout as an `InferenceSettings.EditForm` beside the guided
+steps. Set `UseEditForm` and the editor shows that form in place of the steps: one page, with no step list and no Back
+and Next buttons. The form is blocks of groups; each block shows its title as a heading and its description, then each
+group with its section title as a subheading and its fields, and an advanced group shows in the "Advanced" expander.
+The same field inputs, pending-input checks, issues and save gate serve the form. Its redraw key is the block, group and
+field ids, never the busy state, so typed input and focus survive a redraw and a running action leaves the fields alone.
+Each block's actions show at the block's end and run as in the step layout.
+
+The models block holds one `SetupModelTableField`: the connection's models as rows with a Default checkbox, the model,
+an On toggle and Context limit and Thinking cap dropdowns, with Turn all on, Turn all off, Refresh list and a filter.
+Rows are keyed by model id; a row's controls are created once and updated in place, and the row order rebuilds only when
+the set of ids changes. The table reads the model list once when the form opens and again only on Refresh list.
+
+The form layout adds four members to the editor:
+
+- `FormSlots` places host controls in a group, at its start or end, as a `SetupFormSlot(GroupId, AtStart, Content)`.
+- `Switches` supplies the On column as a `ModelSwitches(Read, Set)`; `Read` answers each model's
+  `ModelSwitchState(On, Effective)` and `Set` applies the toggle, and null hides the column.
+- `Notice` raises a `SetupNotice(Title, Message, Level)` for a passing action result or a switch message, for the host
+  to show as a toast.
+- `SupplementaryContent` shows below the form, as it shows below the step now.
+
+`MoreOptionsContent`, `IntroContent` and the step members keep their meaning for the step layout, which adding a
+connection and the engine entry still use. The host frames the form with the connection's name and saves through
+`SaveAsync`; `CommitCompleted` reports the result, and a refused save marks each issue's field and brings the first
+field with an error into view. `State` and `StateChanged` report the editor's `SetupEditorState`, so the host enables
+its Save from `CanSave` and asks before discarding unsaved changes. The Blazor editor keeps its `ConnectionTabs` and
+step layout.
 
 ## Showing a folder
 
