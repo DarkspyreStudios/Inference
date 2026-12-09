@@ -366,12 +366,17 @@ leaves the provider's default in place. `LlmProviderCapabilities.AgentCounts` li
 is empty for a model that takes none. The request normalizer maps the requested count to the nearest offered count,
 the larger of two equally near ones. A model that offers none gets none, and the turn runs. No provider offers a count.
 
-**Context lengths in the editor.** An OpenAI API connection's editor shows `Context lengths` rows, none until
-`Add row` is pressed (the CommonDesign D6 exception recorded in `AGENTS.md`). Each row names a model, chosen from the
-connection's listing or entered by hand, and a length of at least 1 token. Each edit rewrites
-`ModelCapabilityOverrides` from the complete rows: a row's model gets `MaxContextTokens`, a removed or incomplete
-row clears only that model's length, and an entry left with no value is removed. A row without a model or a length,
-or two rows for one model, block the save.
+**Per-model limits in the edit form.** Editing a saved connection shows its models as one table
+(`SetupModelTableField`): one row per listed model, then every model that has a saved limit or is the connection's
+model and that the list lacks. A row's context-limit and thinking-cap dropdowns appear when the provider offers
+them. The context-limit dropdown lists powers of two from 4,096 up to the model's listed `MaxContextTokens`, then
+that maximum when it is not a power of two, or up to 1,048,576 when the model reports none; its first entry is
+"Default (N)" with the listed maximum, or "Default" when none is reported. The thinking-cap dropdown lists powers of
+two from 256 up to the model's listed `MaxOutputTokens`, or 65,536 when none is reported, and never above the row's
+context limit when one is set; its first entry is "No cap". A saved value that none of the options offers appears as
+one option labelled "N (saved)". Choosing a row's limit stores or clears that model's `MaxContextTokens` or
+`ThinkingTokenBudget` in `ModelCapabilityOverrides`; an entry left with no value is removed. The add steps carry no
+per-model groups; a new connection takes its per-model limits in Edit.
 
 **Images out.** An `LlmImageGenerationTool` in `HostedTools` lets Codex and the OpenAI API generate images, and the session
 commits each finished image through `CallerServices.Resources` and reports it as an `LlmAgentImageOutputEvent`.
@@ -1588,14 +1593,13 @@ verified reasoning model accepts `temperature` only with `ReasoningLevel = None`
 level counts as reasoning, because these models default to effort `medium`. A model without a table row
 offers `Minimal` to `ExtraHigh` and accepts temperature at any level.
 
-The OpenAI API provider's connection settings show **Thinking caps** beside **Context lengths** for
-non-OpenAI endpoints. Each row stores one model's non-negative token cap in
-`ModelCapabilityOverrides.ThinkingTokenBudget`. Model choices use the connection's model list and allow
-manual entry. Removing a row clears only its cap and preserves the model's other corrections. OpenAI's
-own endpoint hides the group without erasing saved caps. The Responses adapter sends a configured cap
-as the top-level `thinking_token_budget` field only to non-OpenAI endpoints, including when the reasoning
-level is unset. The cap is a ceiling over the requested level; the level itself is unchanged. A model
-without a cap sends no budget field.
+The OpenAI API provider's edit form offers a per-model thinking cap in its models table for non-OpenAI
+endpoints. Each row's cap is stored in `ModelCapabilityOverrides.ThinkingTokenBudget`. Clearing a row's cap
+clears only that cap and preserves the model's other corrections. OpenAI's own endpoint hides the column
+without erasing saved caps. The Responses adapter sends a configured cap as the top-level
+`thinking_token_budget` field only to non-OpenAI endpoints, including when the reasoning level is unset. The
+cap is a ceiling over the requested level; the level itself is unchanged. A model without a cap sends no
+budget field.
 
 ## PocketTTS speech
 
@@ -3806,8 +3810,9 @@ under More options, and `Engine` shows the engine choice. `AuthenticationCheck` 
 installed and signed in. `SignIn` names the sign-in action's id, its button text, its flow (`DeviceCode` through the
 transport's `ILlmDeviceLogin`, or `BrowserCode` through its `ILlmBrowserLogin`, which owns its redirect address) and
 whether Save needs it. `AcceptsApiKey` shows an optional API key field, `ServiceTiers` shows the Service tiers
-checkbox with its help text and the endpoint host on which it starts checked, and `OffersContextLengths` shows the
-Context lengths rows. A provider whose Check asks its command-line tool and whose sign-in is required runs only on
+checkbox with its help text and the endpoint host on which it starts checked, and `OffersContextLengths` and
+`OffersThinkingCaps` show the models table's context-limit and thinking-cap columns. A provider whose Check asks
+its command-line tool and whose sign-in is required runs only on
 that sign-in's own token: the tool's own login counts for neither Save, the Check nor the model list, and the model
 field reports `{definition id}-sign-in-required` until the sign-in completes. `LlmProviderService.SignInAsync` follows
 the same declarations: a device-code sign-in, or the command-line tool's check.
