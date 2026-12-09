@@ -477,13 +477,13 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         Dictionary<string, LlmModel> listed = Models
             .DistinctBy(model => model.Id, StringComparer.Ordinal)
             .ToDictionary(model => model.Id, StringComparer.Ordinal);
-        List<SetupModelRow> rows = [.. listed.Values.Select(ModelRow)];
+        HashSet<string> ids = new(listed.Keys, StringComparer.Ordinal);
         foreach ((string modelId, LlmCapabilityOverrides overrides) in _draft.ModelCapabilityOverrides)
         {
-            if (listed.ContainsKey(modelId) || overrides.MaxContextTokens is null && overrides.ThinkingTokenBudget is null) continue;
-            rows.Add(UnlistedRow(modelId));
+            if (overrides.MaxContextTokens is not null || overrides.ThinkingTokenBudget is not null) ids.Add(modelId);
         }
-        if (!string.IsNullOrWhiteSpace(_model) && !listed.ContainsKey(_model)) rows.Add(UnlistedRow(_model));
+        if (!string.IsNullOrWhiteSpace(_model)) ids.Add(_model);
+        List<SetupModelRow> rows = [.. ids.Select(id => listed.TryGetValue(id, out LlmModel? model) ? ModelRow(model) : UnlistedRow(id))];
         return new(new("models", "Models"), ModelListing,
             [.. rows.OrderBy(row => row.DisplayName, StringComparer.Ordinal)],
             _definition.OffersContextLengths,
