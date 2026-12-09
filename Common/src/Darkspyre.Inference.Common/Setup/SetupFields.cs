@@ -218,7 +218,8 @@ public sealed record SetupChoice(string Value, string DisplayName, string? Descr
 /// <param name="Search">Search text that filters the options; empty matches every option.</param>
 /// <param name="Continuation">Token from the previous page's <see cref="SetupChoicePage.Continuation"/>, or null for the first page.</param>
 /// <param name="PageSize">Most options to return.</param>
-public sealed record SetupChoiceQuery(string Search = "", string? Continuation = null, int PageSize = 50);
+/// <param name="Refresh">True asks the source to read its options again; false serves what it already holds.</param>
+public sealed record SetupChoiceQuery(string Search = "", string? Continuation = null, int PageSize = 50, bool Refresh = false);
 /// <summary>Outcome of a choice query.</summary>
 public enum SetupChoiceState { /** <summary>The query returned its page.</summary> */ Completed, /** <summary>The field is not an enabled, visible choice field.</summary> */ Unavailable, /** <summary>The choices could not be retrieved.</summary> */ Failed, /** <summary>The caller cancelled the query.</summary> */ Cancelled }
 /// <summary>One page of a choice field's options.</summary>
@@ -308,4 +309,77 @@ public sealed class SetupRepeatableGroupField(
     private bool CanEdit => !Description.IsReadOnly && Description.IsEnabled && Description.IsVisible;
     private SetupEditResult Unavailable => new(SetupEditState.Invalid,
         [new("field-unavailable", "This group cannot be edited.", Description.Id)]);
+}
+
+/// <summary>How far a table's model-list read has come.</summary>
+public enum SetupModelListingState
+{
+    /// <summary>The list has not been read.</summary>
+    NotLoaded,
+    /// <summary>The list is being read.</summary>
+    Loading,
+    /// <summary>The list was read.</summary>
+    Loaded,
+    /// <summary>The list could not be read.</summary>
+    Failed
+}
+
+/// <summary>The state of the model list a table shows.</summary>
+/// <param name="State">How far the read has come.</param>
+/// <param name="Message">The failure's message, or null when the list loaded or has not been read.</param>
+public sealed record SetupModelListing(SetupModelListingState State, string? Message);
+
+/// <summary>One model of a table.</summary>
+/// <param name="ModelId">The model's identifier.</param>
+/// <param name="DisplayName">The name shown to the user.</param>
+/// <param name="Listed">False for a model kept only because it has a saved value or is the default.</param>
+/// <param name="IsDefault">True for the row whose identifier is the connection's model.</param>
+/// <param name="ContextLimit">The row's context-limit choice.</param>
+/// <param name="ThinkingCap">The row's thinking-cap choice.</param>
+public sealed record SetupModelRow(string ModelId, string DisplayName, bool Listed, bool IsDefault,
+    SetupLimitChoice ContextLimit, SetupLimitChoice ThinkingCap);
+
+/// <summary>A row's dropdown: the selected value, the first entry's label and the options after it.</summary>
+/// <param name="Value">The selected value, or null when the first entry is selected.</param>
+/// <param name="DefaultLabel">The first entry's label.</param>
+/// <param name="Options">The options after the first entry.</param>
+public sealed record SetupLimitChoice(long? Value, string DefaultLabel, IReadOnlyList<SetupLimitOption> Options);
+
+/// <summary>One option of a row's dropdown.</summary>
+/// <param name="Value">The value stored when the option is chosen.</param>
+/// <param name="Label">The label shown to the user.</param>
+public sealed record SetupLimitOption(long Value, string Label);
+
+/// <summary>A connection's models as one table. Each row's controls are chosen, never typed.</summary>
+/// <param name="description">Identity and presentation state of the field.</param>
+/// <param name="listing">The state of the model list the table shows.</param>
+/// <param name="rows">The rows in display order.</param>
+/// <param name="showsContextLimit">True when rows show a context-limit dropdown.</param>
+/// <param name="showsThinkingCap">True when rows show a thinking-cap dropdown.</param>
+/// <param name="setDefault">Makes one model the connection's model.</param>
+/// <param name="setContextLimit">Sets or clears one model's context limit; null selects the default.</param>
+/// <param name="setThinkingCap">Sets or clears one model's thinking cap; null selects no cap.</param>
+public sealed class SetupModelTableField(
+    SetupFieldDescription description, SetupModelListing listing, IReadOnlyList<SetupModelRow> rows,
+    bool showsContextLimit, bool showsThinkingCap,
+    Func<string, SetupEditResult> setDefault, Func<string, long?, SetupEditResult> setContextLimit,
+    Func<string, long?, SetupEditResult> setThinkingCap) : SetupField(description)
+{
+    /// <summary>The state of the model list the table shows.</summary>
+    public SetupModelListing Listing { get; } = listing;
+    /// <summary>The rows in display order.</summary>
+    public IReadOnlyList<SetupModelRow> Rows { get; } = rows;
+    /// <summary>True when rows show a context-limit dropdown.</summary>
+    public bool ShowsContextLimit { get; } = showsContextLimit;
+    /// <summary>True when rows show a thinking-cap dropdown.</summary>
+    public bool ShowsThinkingCap { get; } = showsThinkingCap;
+    /// <summary>Makes <paramref name="modelId"/> the connection's model, or returns an invalid result when the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult SetDefault(string modelId) => CanEdit ? setDefault(modelId) : Unavailable;
+    /// <summary>Sets or clears <paramref name="modelId"/>'s context limit, or returns an invalid result when the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult SetContextLimit(string modelId, long? value) => CanEdit ? setContextLimit(modelId, value) : Unavailable;
+    /// <summary>Sets or clears <paramref name="modelId"/>'s thinking cap, or returns an invalid result when the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult SetThinkingCap(string modelId, long? value) => CanEdit ? setThinkingCap(modelId, value) : Unavailable;
+    private bool CanEdit => !Description.IsReadOnly && Description.IsEnabled && Description.IsVisible;
+    private SetupEditResult Unavailable => new(SetupEditState.Invalid,
+        [new("field-unavailable", "This field cannot be edited.", Description.Id)]);
 }

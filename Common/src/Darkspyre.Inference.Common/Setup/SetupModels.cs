@@ -353,3 +353,21 @@ public sealed record SetupStep(string Id, string Title, string Instructions, IRe
     /// </summary>
     public IReadOnlyList<string> ActionIds { get; init; } = [];
 }
+
+/// <summary>A saved entry's edit layout: blocks of groups, shown on one page by the settings editor.</summary>
+/// <param name="Blocks">The blocks in display order.</param>
+public sealed record SetupForm(IReadOnlyList<SetupFormBlock> Blocks);
+
+/// <summary>One block of an edit form.</summary>
+/// <param name="Id">The block identifier.</param>
+/// <param name="Title">The block's title.</param>
+/// <param name="Description">Text describing the block, or null when it has none.</param>
+/// <param name="Groups">The field groups in display order.</param>
+/// <param name="ActionIds">The identifiers of the actions shown at the block's end, in order, placed as SetupStep.ActionIds places them.</param>
+public sealed record SetupFormBlock(string Id, string Title, string? Description,
+    IReadOnlyList<SetupFormGroup> Groups, IReadOnlyList<string> ActionIds);
+
+/// <summary>One titled group of a block.</summary>
+/// <param name="Section">The section holding the group's fields.</param>
+/// <param name="Interaction">True shows the editor's sign-in interaction at the group's end.</param>
+public sealed record SetupFormGroup(SetupSection Section, bool Interaction = false);

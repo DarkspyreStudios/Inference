@@ -15,6 +15,9 @@ public interface IInferenceSettingsManager
     Task<SetupChoicePage> QueryChoicesAsync(InferenceSettings settings, string fieldId,
         SetupChoiceQuery query, CancellationToken cancellationToken = default);
 
+    /// <summary>Reads the entry's model list into its settings: the cached list, or a fresh one when refresh is true.</summary>
+    Task<SetupEditResult> LoadModelsAsync(InferenceSettings settings, bool refresh, CancellationToken cancellationToken = default);
+
     /// <summary>Validates the settings and calls the host's typed commit target once.</summary>
     Task<SetupCommitResult> SaveAsync(InferenceSettings settings, CancellationToken cancellationToken = default);
 }
@@ -110,6 +113,10 @@ public abstract class InferenceSettingsManager<TSettings, TChanges> : IInference
                 Issues: [new("choices-unavailable", $"Retrieving the choices failed {Cause(error)}", fieldId)]);
         }
     }
+
+    /// <inheritdoc />
+    public virtual Task<SetupEditResult> LoadModelsAsync(InferenceSettings settings, bool refresh,
+        CancellationToken cancellationToken = default) => Task.FromResult(SetupEditResult.Applied);
 
     /// <inheritdoc />
     public virtual async Task<SetupCommitResult> SaveAsync(InferenceSettings settings, CancellationToken cancellationToken = default)

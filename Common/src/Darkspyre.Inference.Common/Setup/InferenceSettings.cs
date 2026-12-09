@@ -29,6 +29,9 @@ public abstract class InferenceSettings
     /// <summary>The setup steps, rebuilt from the current values on each read.</summary>
     public IReadOnlyList<SetupStep> Steps => CreateSteps();
 
+    /// <summary>The layout for editing a saved entry, rebuilt from the current values on each read, or null when the entry edits through Steps.</summary>
+    public SetupForm? EditForm => CreateEditForm();
+
     /// <summary>The setup actions, rebuilt from the current values on each read.</summary>
     public IReadOnlyList<SetupActionDescriptor> Actions => CreateActions();
 
@@ -55,6 +58,9 @@ public abstract class InferenceSettings
 
     /// <summary>Builds the setup steps, with their fields, from the current values.</summary>
     protected abstract IReadOnlyList<SetupStep> CreateSteps();
+
+    /// <summary>Builds the edit form for a saved entry, or null when the entry edits through steps.</summary>
+    protected virtual SetupForm? CreateEditForm() => null;
 
     /// <summary>Builds the setup actions the current values allow.</summary>
     protected abstract IReadOnlyList<SetupActionDescriptor> CreateActions();
