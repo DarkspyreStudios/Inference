@@ -278,6 +278,7 @@ internal sealed partial class ClaudeAgentClient
         {
             ArgumentNullException.ThrowIfNull(request);
             request = ClientTools.Snapshot(request);
+            request = request with { TurnTelemetry = TurnTelemetry.Create(_options.CallerServices, request) };
             ObjectDisposedException.ThrowIf(_retirement is not null, this);
             if (!_slot.Wait(0, cancellationToken)) throw new InvalidOperationException("The session is running or paused.");
             Channel<LlmAgentEvent> events = Channel.CreateUnbounded<LlmAgentEvent>(new UnboundedChannelOptions { SingleReader = true });

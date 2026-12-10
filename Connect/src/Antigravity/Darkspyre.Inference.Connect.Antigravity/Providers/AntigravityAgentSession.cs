@@ -58,6 +58,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
     private int _generation;
     private SessionState _state = SessionState.Idle;
     private bool _expectingOutput;
+    private RequestTelemetry? _activeTiming;
     private string? _fault;
     private string? _threadId;
     // Sent once, ahead of the first turn's input; the notice reports what the opening history could not carry.
@@ -288,7 +289,9 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             yield return new LlmAgentTurnStartedEvent(ThreadId, turnId);
             cancellationToken.ThrowIfCancellationRequested();
 
-            string? writeFailure = await WritePromptAsync(prompt, cancellationToken).ConfigureAwait(false);
+            RequestTelemetry? timing = request.TurnTelemetry?.Begin();
+            lock (_sync) { _activeTiming = timing; }
+            string? writeFailure = await WritePromptAsync(prompt, timing, cancellationToken).ConfigureAwait(false);
             if (writeFailure is null) InputSent?.Invoke();
             string? openingNotice = null;
             if (introduces && writeFailure is null)
@@ -345,7 +348,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                 foreach (LlmAgentEvent agentEvent in mapped)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    yield return agentEvent;
+                    yield return timing?.Generated(agentEvent, line.Receipt) ?? agentEvent;
                     cancellationToken.ThrowIfCancellationRequested();
                 }
             }
@@ -368,6 +371,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         }
         finally
         {
+            lock (_sync) { _activeTiming = null; }
             if (!settled)
             {
                 // Cancellation or an abandoned enumeration: the turn's outcome is unknown, so the owned process
@@ -664,12 +668,13 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         await StartProcessAsync(launch, conversationId, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<string?> WritePromptAsync(string prompt, CancellationToken cancellationToken)
+    private async Task<string?> WritePromptAsync(string prompt, RequestTelemetry? timing, CancellationToken cancellationToken)
     {
         IAntigravityCliSessionProcess process = _process ?? throw new InvalidOperationException("The session has no process.");
         string line = AntigravityProtocol.WriteUserInput(prompt);
         try
         {
+            timing?.Sent();
             await process.WriteAsync(line, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             return null;
@@ -686,6 +691,9 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         {
             while (await process.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
             {
+                RequestTelemetry? timing;
+                lock (_sync) { timing = _activeTiming; }
+                RequestReceipt? received = timing?.CaptureLine();
                 cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(line))
                 {
@@ -712,7 +720,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                     {
                         FaultLocked("The Antigravity CLI produced output while no turn was active.");
                     }
-                    writer.TryWrite(new ProcessLine(generation, parsed, null));
+                    writer.TryWrite(new ProcessLine(generation, parsed, null, received));
                 }
             }
             Publish(ProcessLine.End with { Generation = generation });
@@ -907,7 +915,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         return difference <= int.MaxValue ? (int)difference : null;
     }
 
-    private readonly record struct ProcessLine(int Generation, AntigravityEvent? Event, Exception? Error)
+    private readonly record struct ProcessLine(int Generation, AntigravityEvent? Event, Exception? Error, RequestReceipt? Receipt = null)
     {
         public static ProcessLine End { get; } = new(0, null, null);
 
@@ -950,8 +958,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             {
                 return line.Event switch
                 {
-                    AntigravityStep step => MapStep(step),
-                    AntigravityResult result => MapResult(result),
+                    AntigravityStep step => MapStep(step, line.Receipt),
+                    AntigravityResult result => MapResult(result, line.Receipt),
                     _ => Fail("Antigravity CLI reported a second handshake during a turn.", fault: true)
                 };
             }
@@ -961,7 +969,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             }
         }
 
-        private List<LlmAgentEvent> MapStep(AntigravityStep step)
+        private List<LlmAgentEvent> MapStep(AntigravityStep step, RequestReceipt? received)
         {
             if (step.ConversationId is not null && !string.Equals(step.ConversationId, ThreadId, StringComparison.Ordinal))
             {
@@ -985,6 +993,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                 throw new InvalidDataException("Antigravity CLI reported work before this turn's input.");
             }
             ObserveUsage(events);
+            if (step is { StepType: "agent_response", TextDelta.Length: > 0 } || step.Tool is not null)
+                session._activeTiming?.ContentAt(received);
 
             string itemId = $"{_generation}:{step.StepIndex}";
             if (_announced.Add(step.StepIndex))
@@ -1056,13 +1066,15 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             }
         }
 
-        private List<LlmAgentEvent> MapResult(AntigravityResult result)
+        private List<LlmAgentEvent> MapResult(AntigravityResult result, RequestReceipt? received)
         {
             if (result.ConversationId is not null && !string.Equals(result.ConversationId, ThreadId, StringComparison.Ordinal))
             {
                 throw new InvalidDataException("Antigravity CLI reported a result for a different conversation.");
             }
             IsComplete = true;
+            if (_inputSeen && (result.Response.Length > 0 || result.StructuredOutput is not null))
+                session._activeTiming?.ContentAt(received);
             var events = new List<LlmAgentEvent>();
             (LlmUsage? usage, string? warning) = session.SettleUsage(_generation, result.Usage, _ledger);
             if (warning is not null)

@@ -371,12 +371,12 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 int? index = LlmJson.GetInt(root, "index");
                                 string partialJson = LlmJson.GetString(toolDelta, "partial_json")
                                     ?? string.Empty;
+                                if (partialJson.Length > 0) timing?.ContentAtReceipt();
                                 if (index is not null
                                     && partialJson.Length > 0
                                     && toolCalls.TryGetValue(index.Value, out AnthropicToolCallBuilder? builder))
                                 {
                                     builder.Arguments.Append(partialJson);
-                                    timing?.ContentAtReceipt();
                                     yield return consumption.Publish<LlmStreamEvent>(new LlmToolCallArgumentsDeltaEvent(builder.Id, partialJson));
                                 }
                             }
@@ -384,6 +384,10 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                             break;
                         case "content_block_start":
                             streamedContent.ObserveStart(root);
+                            if (LlmJson.GetObject(root, "content_block") is { } thinkingBlock
+                                && LlmJson.GetString(thinkingBlock, "type") == "thinking"
+                                && LlmJson.GetString(thinkingBlock, "thinking") is { Length: > 0 })
+                                timing?.ContentAtReceipt();
                             if (LlmJson.GetObject(root, "content_block") is { } initialBlock
                                 && LlmJson.GetString(initialBlock, "type") == "text"
                                 && LlmJson.GetString(initialBlock, "text") is { Length: > 0 } initialText)

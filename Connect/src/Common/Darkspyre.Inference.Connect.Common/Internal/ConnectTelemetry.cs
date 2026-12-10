@@ -10,6 +10,9 @@ internal sealed class TurnTelemetry(ITelemetryIngress? ingress, TelemetryCarrier
     private int ordinal = -1;
     private RequestTelemetry? current;
 
+    internal static TurnTelemetry? Create(LlmAgentCallerServices? services, LlmAgentTurnRequest request) =>
+        request.TurnTelemetry ?? (request.Telemetry is { } carrier ? new(services?.Telemetry, carrier) : null);
+
     internal RequestTelemetry Begin()
     {
         TelemetryCarrier carrier = turn with { RequestId = Guid.NewGuid(), RequestOrdinal = Interlocked.Increment(ref this.ordinal) };
@@ -20,6 +23,9 @@ internal sealed class TurnTelemetry(ITelemetryIngress? ingress, TelemetryCarrier
 
     internal TelemetryCarrier? Current => Volatile.Read(ref this.current)?.Carrier;
 }
+
+/// <summary>The immutable time at which a CLI output line was received.</summary>
+internal sealed record RequestReceipt(TelemetryStamp Stamp);
 
 /// <summary>Records one physical provider request and its first decoded generated content.</summary>
 internal sealed class RequestTelemetry(ITelemetryIngress? ingress, TelemetryCarrier carrier)
@@ -34,6 +40,26 @@ internal sealed class RequestTelemetry(ITelemetryIngress? ingress, TelemetryCarr
     internal void Sent()
     {
         if (ingress is not null) this.Write(TurnTimingStage.InitialRequestSent, TelemetryOperation.ProviderRequest, TelemetryStamp.Capture());
+    }
+
+    internal RequestReceipt? CaptureLine() => this.NeedsContent ? new(TelemetryStamp.Capture()) : null;
+
+    internal void ContentAt(RequestReceipt? line)
+    {
+        if (line is not null && this.NeedsContent) this.Content(line.Stamp);
+    }
+
+    internal LlmAgentEvent Generated(LlmAgentEvent item, RequestReceipt? line)
+    {
+        if (item is LlmAgentTextDeltaEvent { Delta.Length: > 0 }
+            or LlmAgentReasoningDeltaEvent { Delta.Length: > 0 }
+            or LlmAgentToolEvent or LlmAgentHostedToolCallStartedEvent or LlmAgentMessageCompletedEvent
+            or LlmAgentStructuredOutputSnapshotEvent)
+        {
+            this.ContentAt(line);
+            return item with { Telemetry = this.Carrier };
+        }
+        return item;
     }
 
     internal void CaptureReceipt()

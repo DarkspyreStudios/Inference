@@ -480,6 +480,11 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                         }
 
                     case "response.output_item.added":
+                        if (root.TryGetProperty("item", out JsonElement addedItem)
+                            && LlmJson.GetString(addedItem, "type") == "function_call"
+                            && (LlmJson.GetString(addedItem, "name") is { Length: > 0 }
+                                || LlmJson.GetString(addedItem, "arguments") is { Length: > 0 }))
+                            timing?.Content(received);
                         foreach (LlmStreamEvent toolEvent in toolCallStream.ObserveAdded(root))
                         {
                             timing?.Observe(toolEvent, received);
@@ -489,6 +494,7 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                         break;
 
                     case "response.function_call_arguments.delta":
+                        if (LlmJson.GetString(root, "delta") is { Length: > 0 }) timing?.Content(received);
                         foreach (LlmStreamEvent toolEvent in toolCallStream.ObserveArgumentsDelta(root))
                         {
                             timing?.Observe(toolEvent, received);

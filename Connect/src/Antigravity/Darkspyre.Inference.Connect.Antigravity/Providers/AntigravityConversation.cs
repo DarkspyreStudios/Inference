@@ -21,6 +21,7 @@ internal sealed class AntigravityConversation : ILlmAgentSession
     private readonly Func<LlmAgentContext, string?, CancellationToken, Task<AntigravityAgentSession>> _open;
     private readonly string _modelId;
     private readonly LlmAgentExecutionOptions _execution;
+    private readonly LlmAgentCallerServices? _callerServices;
     // The AGY conversation a resume names; the first session reopens it.
     private readonly string? _resumeConversationId;
     private readonly SavedConversation _history;
@@ -36,7 +37,7 @@ internal sealed class AntigravityConversation : ILlmAgentSession
     private Task? _retirement;
 
     internal AntigravityConversation(string connectionId, LlmConnection connection, AntigravityCliLlmClient chat,
-        LearnedModelContext learned, string modelId, LlmAgentExecutionOptions? execution, ILlmConversationTranscript? transcript,
+        LearnedModelContext learned, string modelId, LlmAgentExecutionOptions? execution, LlmAgentCallerServices? callerServices,
         LlmAgentContext history, string? resumeConversationId,
         Func<LlmAgentContext, string?, CancellationToken, Task<AntigravityAgentSession>> open)
     {
@@ -45,11 +46,12 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         _open = open;
         _modelId = modelId;
         _execution = execution ?? new();
+        _callerServices = callerServices;
         _resumeConversationId = resumeConversationId;
         // AGY takes text only, so no caller resource is counted; the instructions are counted once AGY reports usage.
         _history = new SavedConversation(connectionId, connection, chat, learned, _execution, framing: null, resources: null,
             AntigravityModelLimits.Get, history);
-        _compactor = new(MeasureForCompactionAsync, SideRequestAsync, EstimateTextAsync, transcript);
+        _compactor = new(MeasureForCompactionAsync, SideRequestAsync, EstimateTextAsync, callerServices?.Transcript);
     }
 
     /// <summary>The first AGY conversation's ID, fixed for this conversation.</summary>
@@ -156,6 +158,7 @@ internal sealed class AntigravityConversation : ILlmAgentSession
     {
         ArgumentNullException.ThrowIfNull(request);
         request = ClientTools.Snapshot(request);
+        request = request with { TurnTelemetry = TurnTelemetry.Create(_callerServices, request) };
         ObjectDisposedException.ThrowIf(_retirement is not null, this);
         if (!_slot.Wait(0, cancellationToken)) throw new InvalidOperationException("The session is running or paused.");
         Channel<LlmAgentEvent> events = Channel.CreateUnbounded<LlmAgentEvent>(new UnboundedChannelOptions { SingleReader = true });

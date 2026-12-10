@@ -67,7 +67,7 @@ internal sealed class AntigravityAgentClient(IAntigravityCliSessionProcessFactor
         string executable = AntigravityCliLlmClient.ResolveExecutable(connection.Endpoint);
         string workingDirectory = CliInfrastructure.NormalizeWorkingDirectory(runtime.WorkingDirectory);
         var conversation = new AntigravityConversation(connectionId, connection, chat, learned, modelId, execution,
-            callerServices?.Transcript, history, resumeConversationId, async (opening, conversationId, token) =>
+            callerServices, history, resumeConversationId, async (opening, conversationId, token) =>
             {
                 // A reopened conversation already holds its history; a new one receives it once, before its first input.
                 AgentOpeningContext? text = conversationId is not null ? null

@@ -335,6 +335,8 @@ public sealed record LlmAgentTurnRequest
 
     /// <summary>Opaque correlation for this turn's provider observations, or null when unavailable.</summary>
     [JsonIgnore] public TelemetryCarrier? Telemetry { get; init; }
+
+    [JsonIgnore] internal TurnTelemetry? TurnTelemetry { get; init; }
 }
 
 /// <summary>The outcome class of a finished turn.</summary>

@@ -95,8 +95,10 @@ a session with one turn: start it with the messages in `LlmAgentSessionOptions.C
 `Input`, and dispose it.
 
 A caller may lend a nonwaiting telemetry ingress in `LlmAgentCallerServices` and pass opaque request correlation on
-`LlmAgentTurnRequest.Telemetry`. Managed generated-content event envelopes carry provider request correlation back to the
-caller. The carrier is not sent to a provider or used as an ownership grant. The caller owns the ingress lifetime.
+`LlmAgentTurnRequest.Telemetry`. Generated-content event envelopes carry provider request correlation back to the
+caller. Connect records the actual request dispatch and first decoded content using nonwaiting ingress. Managed HTTP,
+local inference, and CLI sessions each observe their own boundary. The carrier is not sent to a provider or used as an
+ownership grant. The caller owns the ingress lifetime.
 
 The chat lane is internal adapter plumbing: `LlmChatRequest`, `LlmChatResult`, `LlmChatCompletionEvent`,
 `ILlmClient`, `ILlmAgentClient`, `LlmProviderService.StreamAsync`, `CompleteAsync` and `Bind`, the

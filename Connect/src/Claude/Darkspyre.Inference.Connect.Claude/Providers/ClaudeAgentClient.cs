@@ -569,6 +569,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     if (_failure is { } failure) { throw failure; }
                     _written.Add(turn);
                 }
+                turn.Timing = request.TurnTelemetry?.Begin();
                 await WriteJsonLineAsync(
                     new JsonObject
                     {
@@ -582,7 +583,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                         },
                         ["parent_tool_use_id"] = null
                     },
-                    cancellationToken);
+                    cancellationToken, turn.Timing);
                 _openingContext = null;
                 IReadOnlyList<string> openingSteers = _openingSteers;
                 _openingSteers = [];
@@ -1391,13 +1392,14 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 cancellationToken);
         }
 
-        private async Task WriteJsonLineAsync(JsonNode value, CancellationToken cancellationToken)
+        private async Task WriteJsonLineAsync(JsonNode value, CancellationToken cancellationToken, RequestTelemetry? timing = null)
         {
             string line = value.ToJsonString();
             await _writeLock.WaitAsync(cancellationToken);
             try
             {
                 await _process.WriteLineAsync(line, cancellationToken);
+                timing?.Sent();
                 cancellationToken.ThrowIfCancellationRequested();
             }
             finally
@@ -1418,7 +1420,10 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             {
                 while (await _process.ReadLineAsync(cancellationToken) is { } line)
                 {
-                    await RouteAsync(line, cancellationToken);
+                    HostTurn? turn;
+                    lock (_route) { turn = _host ?? _written.FirstOrDefault(); }
+                    RequestReceipt? received = turn?.Timing?.CaptureLine();
+                    await RouteAsync(line, received, cancellationToken);
                 }
                 ClaudeCliProcessResult result = await _process.WaitForExitAsync(cancellationToken);
                 failure = new LlmProviderException(
@@ -1437,7 +1442,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             Fail(failure);
         }
 
-        private async Task RouteAsync(string line, CancellationToken cancellationToken)
+        private async Task RouteAsync(string line, RequestReceipt? received, CancellationToken cancellationToken)
         {
             JsonDocument document;
             try
@@ -1478,9 +1483,15 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     case "assistant":
                         {
                             TurnTarget target = EnsureTarget();
+                            if (target is HostTurn { Timing: { NeedsContent: true } timing }
+                                && OptionalString(root, "error") is null
+                                && root.TryGetProperty("message", out JsonElement message)
+                                && message.TryGetProperty("content", out JsonElement content) && content.ValueKind == JsonValueKind.Array
+                                && content.EnumerateArray().Any(IsGeneratedBlock))
+                                timing.ContentAt(received);
                             foreach (LlmAgentEvent item in MapAssistantMessage(root, target.Id, target.Completed))
                             {
-                                Emit(item);
+                                Emit(target is HostTurn host && host.Timing is { } itemTiming ? itemTiming.Generated(item, received) : item);
                             }
                             break;
                         }
@@ -1508,9 +1519,20 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                                     observation.Cumulative, target.Totals(observation.Cumulative))
                                 { ModelId = target.ModelId });
                             }
+                            if (target is HostTurn { Timing: { } timing } && root.TryGetProperty("event", out JsonElement generated))
+                            {
+                                string? kind = OptionalString(generated, "type");
+                                if (kind == "content_block_start" && generated.TryGetProperty("content_block", out JsonElement block)
+                                    && IsGeneratedBlock(block))
+                                    timing.ContentAt(received);
+                                else if (kind == "content_block_delta" && generated.TryGetProperty("delta", out JsonElement delta)
+                                    && OptionalString(delta, "type") == "thinking_delta"
+                                    && OptionalString(delta, "thinking") is { Length: > 0 })
+                                    timing.ContentAt(received);
+                            }
                             foreach (LlmAgentEvent item in MapStreamEvent(root, target.Id, target.ReasoningText))
                             {
-                                Emit(item);
+                                Emit(target is HostTurn host && host.Timing is { } requestTiming ? requestTiming.Generated(item, received) : item);
                             }
                             break;
                         }
@@ -1529,6 +1551,11 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 }
             }
         }
+
+        private static bool IsGeneratedBlock(JsonElement block) => block.ValueKind == JsonValueKind.Object
+            && (OptionalString(block, "type") == "tool_use"
+                || OptionalString(block, "type") == "text" && OptionalString(block, "text") is { Length: > 0 }
+                || OptionalString(block, "type") == "thinking" && OptionalString(block, "thinking") is { Length: > 0 });
 
         private void CompleteControlRequest(JsonElement root)
         {
@@ -1859,6 +1886,8 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         {
             public Channel<LlmAgentEvent> Events { get; } = Channel.CreateUnbounded<LlmAgentEvent>(
                 new UnboundedChannelOptions { SingleReader = true });
+
+            public RequestTelemetry? Timing { get; set; }
 
             public bool InterruptOnStart { get; set; }
 
