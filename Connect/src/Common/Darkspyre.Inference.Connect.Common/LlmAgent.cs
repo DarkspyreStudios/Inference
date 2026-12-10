@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Darkspyre.Common.Telemetry;
 using Darkspyre.Inference.Common.LLM;
 
 namespace Darkspyre.Inference.Connect.LLM;
@@ -331,6 +332,9 @@ public sealed record LlmAgentTurnRequest
 
     /// <summary>Tool choice for the turn's first model step; later steps use Auto. Not sent without tools.</summary>
     public LlmToolChoice? ToolChoice { get; init; }
+
+    /// <summary>Opaque correlation for this turn's provider observations, or null when unavailable.</summary>
+    [JsonIgnore] public TelemetryCarrier? Telemetry { get; init; }
 }
 
 /// <summary>The outcome class of a finished turn.</summary>
@@ -355,6 +359,8 @@ public abstract record LlmAgentEvent(string ThreadId, string? TurnId)
     public virtual string ThreadId { get; init; } = ThreadId;
     /// <summary>The turn the event belongs to, or null outside a turn.</summary>
     public virtual string? TurnId { get; init; } = TurnId;
+    /// <summary>The provider request correlation carried by generated content, or null when unavailable.</summary>
+    [JsonIgnore] public TelemetryCarrier? Telemetry { get; init; }
 }
 
 /// <summary>The agent took a steered input into a turn.</summary>

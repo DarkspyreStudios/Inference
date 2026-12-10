@@ -244,6 +244,8 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
         while (true)
         {
             using HttpRequestMessage httpRequest = CreateHttpRequest(connection, request, payload, stream);
+            RequestTelemetry? timing = request.Telemetry?.Begin();
+            timing?.Sent();
             using HttpResponseMessage response = await Http.SendAsync(
                 httpRequest,
                 HttpCompletionOption.ResponseHeadersRead,
@@ -262,10 +264,12 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
             if (!stream)
             {
                 string body = await SdkHttpConsumption.ReadAsStringAsync(response.Content, cancellationToken);
+                timing?.CaptureReceipt();
                 (List<LlmStreamEvent> completeEvents, bool pausedComplete) = ReadCompleteResponse(
                     body, response, connection, request, enforcement, credential, secrets, reasoningText, webSearch, paused);
                 foreach (LlmStreamEvent completeEvent in completeEvents)
                 {
+                    timing?.ObserveAtReceipt(completeEvent);
                     yield return consumption.Publish<LlmStreamEvent>(completeEvent);
                 }
 
@@ -292,6 +296,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
 
             await foreach (string data in Sse.ReadDataPayloadsAsync(events, cancellationToken))
             {
+                timing?.CaptureReceipt();
                 lastEvent = data;
                 JsonDocument document;
                 try
@@ -342,6 +347,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 if (value.Length > 0)
                                 {
                                     text.Append(value);
+                                    timing?.ContentAtReceipt();
                                     yield return consumption.Publish<LlmStreamEvent>(new LlmTextDeltaEvent(value));
                                 }
                             }
@@ -349,6 +355,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 && LlmJson.GetString(thinkingDelta, "type") == "thinking_delta"
                                 && LlmJson.GetString(thinkingDelta, "thinking") is { Length: > 0 } thinking)
                             {
+                                timing?.ContentAtReceipt();
                                 if (reasoningText) { yield return consumption.Publish<LlmStreamEvent>(new LlmReasoningDeltaEvent(thinking, true)); }
                             }
                             else if (LlmJson.GetObject(root, "delta") is { } citationDelta
@@ -369,6 +376,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                     && toolCalls.TryGetValue(index.Value, out AnthropicToolCallBuilder? builder))
                                 {
                                     builder.Arguments.Append(partialJson);
+                                    timing?.ContentAtReceipt();
                                     yield return consumption.Publish<LlmStreamEvent>(new LlmToolCallArgumentsDeltaEvent(builder.Id, partialJson));
                                 }
                             }
@@ -381,12 +389,16 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 && LlmJson.GetString(initialBlock, "text") is { Length: > 0 } initialText)
                             {
                                 text.Append(initialText);
+                                timing?.ContentAtReceipt();
                                 yield return consumption.Publish<LlmStreamEvent>(new LlmTextDeltaEvent(initialText));
                             }
                             if (LlmJson.GetObject(root, "content_block") is { } hostedBlock)
                             {
                                 if (webSearch.Start(hostedBlock) is { } searching)
+                                {
+                                    timing?.ObserveAtReceipt(searching);
                                     yield return consumption.Publish<LlmStreamEvent>(searching);
+                                }
                                 if (webSearch.Complete(hostedBlock) is { } searched)
                                     yield return consumption.Publish<LlmStreamEvent>(searched);
                                 if (LlmJson.GetString(hostedBlock, "type") == "text"
@@ -413,6 +425,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 }
 
                                 toolCalls[toolIndex] = builder;
+                                timing?.ContentAtReceipt();
                                 yield return consumption.Publish<LlmStreamEvent>(new LlmToolCallStartedEvent(toolId, toolName, toolIndex));
                             }
 
@@ -426,6 +439,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 && !completedBuilder.Completed)
                             {
                                 completedBuilder.Completed = true;
+                                timing?.ContentAtReceipt();
                                 yield return consumption.Publish<LlmStreamEvent>(new LlmToolCallCompletedEvent(completedBuilder.Build()));
                             }
 

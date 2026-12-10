@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Darkspyre.Common.Telemetry;
 using Darkspyre.Inference.Common.LLM;
 using Darkspyre.Inference.Common.Resources;
 
@@ -26,6 +27,8 @@ public sealed record LlmAgentCallerServices
     /// provider compaction state left out of the context.
     /// </summary>
     public ILlmConversationTranscript? Transcript { get; init; }
+    /// <summary>Nonwaiting operational telemetry for this agent session, or null when unavailable.</summary>
+    [JsonIgnore] public ITelemetryIngress? Telemetry { get; init; }
     /// <inheritdoc />
     public override string ToString() => "LlmAgentCallerServices { <borrowed> }";
 }

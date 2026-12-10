@@ -94,6 +94,10 @@ The console tester has no `prompt --request` option, and `claude-probe` runs onl
 a session with one turn: start it with the messages in `LlmAgentSessionOptions.Context`, run one turn with empty
 `Input`, and dispose it.
 
+A caller may lend a nonwaiting telemetry ingress in `LlmAgentCallerServices` and pass opaque request correlation on
+`LlmAgentTurnRequest.Telemetry`. Managed generated-content event envelopes carry provider request correlation back to the
+caller. The carrier is not sent to a provider or used as an ownership grant. The caller owns the ingress lifetime.
+
 The chat lane is internal adapter plumbing: `LlmChatRequest`, `LlmChatResult`, `LlmChatCompletionEvent`,
 `ILlmClient`, `ILlmAgentClient`, `LlmProviderService.StreamAsync`, `CompleteAsync` and `Bind`, the
 tool-output projection types and `LlmRichContentSupported`. `LlmChatMessage` stays public because hosts store

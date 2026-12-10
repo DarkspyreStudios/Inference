@@ -112,7 +112,8 @@ internal static class PackageVerification
         [
             "Darkspyre.Inference.Connect.Image", "Darkspyre.Inference.Connect.TTS", "Darkspyre.Inference.Connect.Audio"
         ],
-        ["Darkspyre.Inference.Connect.Common"] = ["Darkspyre.Inference.Connect.Common"],
+        // Connect.Common carries the unpublished neutral telemetry contract for every provider.
+        ["Darkspyre.Inference.Connect.Common"] = ["Darkspyre.Inference.Connect.Common", "Darkspyre.Common.Telemetry"],
         ["Darkspyre.Inference.Connect.Codex"] = ["Darkspyre.Inference.Connect.Codex"],
         ["Darkspyre.Inference.Connect.Claude"] = ["Darkspyre.Inference.Connect.Claude"],
         ["Darkspyre.Inference.Connect.Antigravity"] = ["Darkspyre.Inference.Connect.Antigravity"],

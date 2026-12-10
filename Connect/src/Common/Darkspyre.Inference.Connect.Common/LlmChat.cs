@@ -32,6 +32,10 @@ internal sealed record LlmChatRequest
     /// <summary>Borrowed caller-owned resource authority. Never part of a portable request.</summary>
     public IInferenceResourceAccess? Resources { get; init; }
 
+    /// <summary>Turn-scoped provider correlation; never part of a provider request.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal TurnTelemetry? Telemetry { get; init; }
+
     public override string ToString() => nameof(LlmChatRequest);
 
     public required string ModelId { get; init; }

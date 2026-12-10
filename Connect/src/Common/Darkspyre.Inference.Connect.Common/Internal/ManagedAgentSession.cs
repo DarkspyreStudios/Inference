@@ -379,7 +379,10 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 cancellationToken.ThrowIfCancellationRequested();
                 ThrowIfDisposed();
                 _latestStatus = status;
-                run = new(turn, turnId);
+                run = new(turn, turnId)
+                {
+                    Telemetry = turn.Telemetry is { } carrier ? new(_callerServices?.Telemetry, carrier) : null
+                };
                 _context = projected;
                 _run = run;
                 segment = StartSegment(run, cancellationToken);
@@ -667,20 +670,21 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                                         { ModelId = request.ModelId }, token);
                                         break;
                                     case LlmTextDeltaEvent text:
-                                        await writer.WriteAsync(new LlmAgentTextDeltaEvent(ThreadId, run.Id, stepId, text.Delta), token);
+                                        await writer.WriteAsync(new LlmAgentTextDeltaEvent(ThreadId, run.Id, stepId, text.Delta)
+                                        { Telemetry = run.Telemetry?.Current }, token);
                                         break;
                                     case LlmStructuredOutputSnapshotEvent snapshot:
                                         await writer.WriteAsync(new LlmAgentStructuredOutputSnapshotEvent(
-                                            ThreadId, run.Id, stepId, snapshot.Content.Clone()), token);
+                                            ThreadId, run.Id, stepId, snapshot.Content.Clone()) { Telemetry = run.Telemetry?.Current }, token);
                                         break;
                                     case LlmReasoningDeltaEvent reasoning:
                                         await writer.WriteAsync(new LlmAgentReasoningDeltaEvent(ThreadId, run.Id, stepId,
-                                            reasoning.Delta, reasoning.IsSummary), token);
+                                            reasoning.Delta, reasoning.IsSummary) { Telemetry = run.Telemetry?.Current }, token);
                                         break;
                                     case LlmHostedToolCallStartedEvent hosted:
                                         hostedStarted = true;
                                         await writer.WriteAsync(new LlmAgentHostedToolCallStartedEvent(
-                                            ThreadId, run.Id, stepId, hosted.CallId, hosted.Kind, hosted.Name), token);
+                                            ThreadId, run.Id, stepId, hosted.CallId, hosted.Kind, hosted.Name) { Telemetry = run.Telemetry?.Current }, token);
                                         break;
                                     case LlmHostedToolCallProgressEvent hosted:
                                         await writer.WriteAsync(new LlmAgentHostedToolCallProgressEvent(
@@ -964,7 +968,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                     {
                         await writer.WriteAsync(new LlmAgentToolEvent(ThreadId, run.Id, call.Id, null,
                         call.Name, RecordedArguments(call.ArgumentsJson), false, "failed",
-                        LlmToolOutput.FromText(message, isError: true)), token);
+                        LlmToolOutput.FromText(message, isError: true)) { Telemetry = run.Telemetry?.Current }, token);
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { }
                 }
@@ -1022,7 +1026,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         if (_toolHandler is not { } handler) return await failed(ClientTools.NoHandler(call.Name));
         JsonElement recorded = RecordedArguments(call.ArgumentsJson);
         await writer.WriteAsync(new LlmAgentToolEvent(ThreadId, run.Id, call.Id, null, call.Name,
-            recorded, null, "started"), token);
+            recorded, null, "started") { Telemetry = run.Telemetry?.Current }, token);
         FenceResourceCallback(token);
         started();
         var returned = await handler(new(ThreadId, run.Id, call.Id, null, call.Name, arguments), token);
@@ -1152,9 +1156,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 ? ArgumentRejection(definition, call.ArgumentsJson, out _) : UnknownToolResult;
             await writer.WriteAsync(rejection is null
                 ? new LlmAgentToolEvent(ThreadId, run.Id, call.Id, null, call.Name, RecordedArguments(call.ArgumentsJson),
-                    null, "returned")
+                    null, "returned") { Telemetry = run.Telemetry?.Current }
                 : new LlmAgentToolEvent(ThreadId, run.Id, call.Id, null, call.Name, RecordedArguments(call.ArgumentsJson),
-                    false, "failed", LlmToolOutput.FromText(rejection, isError: true)), token);
+                    false, "failed", LlmToolOutput.FromText(rejection, isError: true)) { Telemetry = run.Telemetry?.Current }, token);
         }
         await CompleteAsync(run, writer, LlmAgentCompletionReason.ToolRequests, token);
     }
@@ -1673,7 +1677,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             bool exposed = false;
             LlmStepRetry? retry = null;
             Exception? failure = null;
-            await using var stream = _stream(request, token).GetAsyncEnumerator(token);
+            await using var stream = _stream(request with { Telemetry = run.Telemetry }, token).GetAsyncEnumerator(token);
             while (true)
             {
                 bool next;
@@ -1738,6 +1742,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     {
         public string Id { get; } = id;
         public LlmAgentTurnRequest Turn { get; } = turn;
+        public TurnTelemetry? Telemetry { get; init; }
         public CancellationTokenSource Cancellation { get; } = new();
         public Queue<(string SteerId, LlmChatMessage Message)> Steering { get; } = new();
         public int Iterations { get; set; }

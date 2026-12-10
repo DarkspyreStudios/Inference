@@ -6,6 +6,7 @@
     <AssemblyName>Darkspyre.Inference.Connect.Common</AssemblyName>
     <Description>Universal conversation and embedding contracts, shared provider infrastructure and automatic Connect discovery.</Description>
     <PackageTags>llm;ai;inference;conversations;agents;embeddings;tool-use;structured-output</PackageTags>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);AddTelemetryToPackage</TargetsForTfmSpecificBuildOutput>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,7 +22,19 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\..\..\Common\src\Darkspyre.Inference.Common\Darkspyre.Inference.Common.csproj" />
+    <!-- Connect.Common carries this unpublished neutral contract in its package. -->
+    <ProjectReference Include="$(DarkspyreCommonSourceRoot)/src/Darkspyre.Common.Telemetry/Darkspyre.Common.Telemetry.csproj" PrivateAssets="all" />
   </ItemGroup>
+
+  <Target Name="AddTelemetryToPackage" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <_TelemetryPackLibrary Include="@(ReferenceCopyLocalPaths)"
+          Condition="'%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference' and '%(ReferenceCopyLocalPaths.Filename)' == 'Darkspyre.Common.Telemetry' and '%(ReferenceCopyLocalPaths.Extension)' == '.dll'" />
+      <BuildOutputInPackage Include="@(_TelemetryPackLibrary)" />
+      <BuildOutputInPackage Include="@(_TelemetryPackLibrary->'%(RootDir)%(Directory)%(Filename).xml')"
+          Condition="Exists('%(RootDir)%(Directory)%(Filename).xml')" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Darkspyre.Inference.Connect.Image" />

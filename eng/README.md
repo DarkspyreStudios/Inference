@@ -87,7 +87,8 @@ break, in UTF-8 without a byte order mark. It fails the pack when `PACKAGE.md` i
 person's name the check lists. The repository READMEs are the design record and are not packed. Package pages carry no
 version number, so a release changes no page. Pack verification
 confirms that the Common assembly appears only in the Common package, that internal library dependencies use the exact synchronized version, and that each Tensor library
-contains only its own assembly plus XML documentation. Connect.Common and each provider own one assembly.
+contains only its own assembly plus XML documentation. Connect.Common carries its own assembly and the unpublished
+`Darkspyre.Common.Telemetry` contract; each provider owns one assembly.
 The media Connect package keeps Image, TTS and Audio together and depends on Connect.Common.
 HostTools owns its own assembly, HostTools.Contracts and Darkspyre.Common's five LocalServices assemblies, which have
 no package of their own, and depends on no other Inference package. Only `lib/` DLLs count as a package's assemblies: HostTools

@@ -4,7 +4,7 @@
     <DarkspyreDependencyMode Condition="'$(DarkspyreDependencyMode)' == ''">Source</DarkspyreDependencyMode>
   </PropertyGroup>
   <PropertyGroup>
-    <!-- Darkspyre.Common's local-service libraries are not packages; the host-tools projects always build them from source. -->
+    <!-- Darkspyre.Common's telemetry and local-service libraries are not packages; their consumers build them from source. -->
     <DarkspyreCommonSourceRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../Darkspyre.Common'))</DarkspyreCommonSourceRoot>
   </PropertyGroup>
 

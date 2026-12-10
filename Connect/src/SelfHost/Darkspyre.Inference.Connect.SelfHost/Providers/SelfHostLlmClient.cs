@@ -68,8 +68,11 @@ internal sealed class SelfHostLlmClient(ILlmSelfHost host) : ILlmClient, ILlmCon
         CommonLlm.ILlmInference engine = await host.GetInferenceAsync(connection.Endpoint, cancellationToken).ConfigureAwait(false);
         var capabilities = ToConnect(await engine.GetCapabilitiesAsync(request.ModelId, cancellationToken).ConfigureAwait(false));
         ValidateEngineRequest(request, capabilities);
+        RequestTelemetry? timing = request.Telemetry?.Begin();
+        timing?.Sent();
         await foreach (CommonLlm.LlmStreamEvent item in engine.StreamAsync(ToCommon(request), cancellationToken).ConfigureAwait(false))
         {
+            timing?.ObserveNow(item);
             // Common's events pass through; only the completion carries Connect's result.
             yield return item is CommonLlm.LlmCompletionEvent completion ? new LlmChatCompletionEvent(ToConnect(completion.Result)) : item;
         }
