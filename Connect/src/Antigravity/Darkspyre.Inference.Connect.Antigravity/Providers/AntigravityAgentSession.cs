@@ -348,7 +348,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                 foreach (LlmAgentEvent agentEvent in mapped)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    yield return timing?.Generated(agentEvent, line.Receipt) ?? agentEvent;
+                    yield return turn.InputSeen ? timing?.AttachGenerated(agentEvent) ?? agentEvent : agentEvent;
                     cancellationToken.ThrowIfCancellationRequested();
                 }
             }
@@ -939,6 +939,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
 
         public bool IsComplete { get; private set; }
 
+        public bool InputSeen => _inputSeen;
+
         /// <summary>Set when the session cannot continue after this turn.</summary>
         public string? FaultReason { get; private set; }
 
@@ -1073,7 +1075,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                 throw new InvalidDataException("Antigravity CLI reported a result for a different conversation.");
             }
             IsComplete = true;
-            if (_inputSeen && (result.Response.Length > 0 || result.StructuredOutput is not null))
+            if (_inputSeen && result.Status == "SUCCESS" && (result.Response.Length > 0 || result.StructuredOutput is not null))
                 session._activeTiming?.ContentAt(received);
             var events = new List<LlmAgentEvent>();
             (LlmUsage? usage, string? warning) = session.SettleUsage(_generation, result.Usage, _ledger);

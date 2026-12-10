@@ -807,7 +807,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                         && result.ContinuationState is not null && result.ToolCalls.Count == 0)
                     {
                         AppendAssistant(stepId, run, result);
-                        await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text), token);
+                        await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text)
+                        { Telemetry = result.Text.Length > 0 ? run.Telemetry?.Current : null }, token);
                     }
                     LlmAgentCompletionReason ended = result.Status switch
                     {
@@ -822,7 +823,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 if (result.Status == LlmCompletionStatus.Unknown && result.ToolCalls.Count > 0)
                 {
                     AppendAssistant(stepId, run, result);
-                    await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text), token);
+                    await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text)
+                        { Telemetry = result.Text.Length > 0 ? run.Telemetry?.Current : null }, token);
                     await CompleteAsync(run, writer, LlmAgentCompletionReason.Unknown, token);
                     return;
                 }
@@ -836,13 +838,15 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 if (result.ToolCalls.Count > 0)
                 {
                     executingMixedTools = result.ToolCalls.Any(call => call is LlmShellCall);
-                    try { await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text), token); }
+                    try { await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text)
+                        { Telemetry = result.Text.Length > 0 ? run.Telemetry?.Current : null }, token); }
                     finally { await ExecuteToolsAsync(run, result.ToolCalls, writer, token); }
                     executingMixedTools = false;
                     token.ThrowIfCancellationRequested();
                     continue;
                 }
-                await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text), token);
+                await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text)
+                        { Telemetry = result.Text.Length > 0 ? run.Telemetry?.Current : null }, token);
                 if (result.ToolCalls.Count == 0)
                 {
                     if (result.Status == LlmCompletionStatus.RequiresAction)
@@ -1149,7 +1153,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             _context = Append(_context, new LlmAgentContextEntry(stepId, run.Id,
                 ManagedAgentContext.CopyMessage(new("assistant", result.Text))));
         }
-        await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text), token);
+        await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text)
+                        { Telemetry = result.Text.Length > 0 ? run.Telemetry?.Current : null }, token);
         foreach (LlmToolCall call in result.ToolCalls.OfType<LlmToolCall>())
         {
             string? rejection = _tools.TryGetValue(call.Name, out var definition)

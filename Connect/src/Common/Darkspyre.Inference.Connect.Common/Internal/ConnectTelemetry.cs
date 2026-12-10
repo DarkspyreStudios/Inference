@@ -51,16 +51,19 @@ internal sealed class RequestTelemetry(ITelemetryIngress? ingress, TelemetryCarr
 
     internal LlmAgentEvent Generated(LlmAgentEvent item, RequestReceipt? line)
     {
-        if (item is LlmAgentTextDeltaEvent { Delta.Length: > 0 }
-            or LlmAgentReasoningDeltaEvent { Delta.Length: > 0 }
-            or LlmAgentToolEvent or LlmAgentHostedToolCallStartedEvent or LlmAgentMessageCompletedEvent
-            or LlmAgentStructuredOutputSnapshotEvent)
-        {
-            this.ContentAt(line);
-            return item with { Telemetry = this.Carrier };
-        }
-        return item;
+        if (IsGenerated(item)) this.ContentAt(line);
+        return this.AttachGenerated(item);
     }
+
+    internal LlmAgentEvent AttachGenerated(LlmAgentEvent item) =>
+        IsGenerated(item) ? item with { Telemetry = this.Carrier } : item;
+
+    private static bool IsGenerated(LlmAgentEvent item) =>
+        item is LlmAgentTextDeltaEvent { Delta.Length: > 0 }
+            or LlmAgentReasoningDeltaEvent { Delta.Length: > 0 }
+            or LlmAgentToolEvent or LlmAgentHostedToolCallStartedEvent
+            or LlmAgentMessageCompletedEvent { Text.Length: > 0 }
+            or LlmAgentStructuredOutputSnapshotEvent;
 
     internal void CaptureReceipt()
     {
