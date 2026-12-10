@@ -537,11 +537,12 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                                 request.ModelId,
                                 observedModel,
                                 secrets);
+                            if (result.Text.Length > 0) timing?.Content(received);
                             foreach (LlmStreamEvent toolEvent in toolCallStream.CompleteMissing(result.ToolCalls,
                                          emitMissingArguments: false))
                             {
                                 timing?.Observe(toolEvent, received);
-                            yield return consumption.Publish<LlmStreamEvent>(toolEvent);
+                                yield return consumption.Publish<LlmStreamEvent>(toolEvent);
                             }
 
                             foreach (LlmStreamEvent toolEvent in await hosted.CompleteAsync(root, cancellationToken).ConfigureAwait(false))
