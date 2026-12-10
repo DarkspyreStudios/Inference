@@ -90,8 +90,9 @@ confirms that the Common assembly appears only in the Common package, that inter
 contains only its own assembly plus XML documentation. Connect.Common carries its own assembly and the unpublished
 `Darkspyre.Common.Telemetry` contract; each provider owns one assembly.
 The media Connect package keeps Image, TTS and Audio together and depends on Connect.Common.
-HostTools owns its own assembly, HostTools.Contracts and Darkspyre.Common's five LocalServices assemblies, which have
-no package of their own, and depends on no other Inference package. Only `lib/` DLLs count as a package's assemblies: HostTools
+HostTools owns its own assembly, HostTools.Contracts and Darkspyre.Common's LocalServices and LocalIpc assemblies, which
+have no package of their own. It depends only on Connect.Common, which carries the shared telemetry contract. Only `lib/`
+DLLs count as a package's assemblies: HostTools
 and Antigravity also carry the host-tools service and MCP program for each runtime under `hosttools/<rid>/`, which a
 consumer copies beside its output and never references (`Connect/README.md`).
 

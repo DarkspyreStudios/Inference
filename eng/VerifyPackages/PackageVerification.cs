@@ -102,7 +102,7 @@ internal sealed class DependencyPolicy
 internal static class PackageVerification
 {
     internal const string Common = "Darkspyre.Inference.Common";
-    // HostTools carries Darkspyre.Common's unpublished LocalServices libraries and depends on no other Inference package.
+    // HostTools carries unpublished LocalServices and LocalIpc libraries and depends on Connect.Common.
     internal const string HostTools = "Darkspyre.Inference.Connect.HostTools";
     private static readonly string[] NativeOrGpuExtensions = [".dylib", ".a", ".metallib", ".metal", ".ptx", ".cubin"];
     internal static readonly IReadOnlyDictionary<string, string[]> Owned = new Dictionary<string, string[]>(StringComparer.Ordinal)
@@ -120,7 +120,9 @@ internal static class PackageVerification
         [HostTools] =
         [
             HostTools, "Darkspyre.Inference.Connect.HostTools.Contracts", "Darkspyre.LocalServices.Contracts", "Darkspyre.LocalServices",
-            "Darkspyre.LocalServices.Platform.MacOS", "Darkspyre.LocalServices.Platform.Linux", "Darkspyre.LocalServices.Platform.Windows"
+            "Darkspyre.LocalServices.Platform.MacOS", "Darkspyre.LocalServices.Platform.Linux", "Darkspyre.LocalServices.Platform.Windows",
+            "Darkspyre.Common.LocalIpc", "Darkspyre.Common.LocalIpc.Platform.MacOS",
+            "Darkspyre.Common.LocalIpc.Platform.Linux", "Darkspyre.Common.LocalIpc.Platform.Windows"
         ],
         ["Darkspyre.Inference.Connect.Grok"] = ["Darkspyre.Inference.Connect.Grok"],
         ["Darkspyre.Inference.Connect.Anthropic"] = ["Darkspyre.Inference.Connect.Anthropic"],
@@ -186,7 +188,8 @@ internal static class PackageVerification
             Require((string?)metadata.Element(ns + "repository")?.Attribute("commit") == sourceCommit, $"{id}: source commit differs from release source");
         XElement[] declarations = metadata.Descendants(ns + "dependency").ToArray();
         XElement[] family = declarations.Where(dependency => ((string?)dependency.Attribute("id"))?.StartsWith("Darkspyre.Inference.", StringComparison.OrdinalIgnoreCase) == true).ToArray();
-        Require(id is Common or HostTools ? family.Length == 0 : family.Length > 0
+        Require(id == Common ? family.Length == 0 : family.Length > 0
+            && (id != HostTools || family.Length == 1 && (string?)family[0].Attribute("id") == "Darkspyre.Inference.Connect.Common")
             && family.All(dependency => Owned.ContainsKey((string)dependency.Attribute("id")!)
                 && (string?)dependency.Attribute("version") == $"[{version}]"),
             $"{id}: expected exact synchronized library dependencies");
