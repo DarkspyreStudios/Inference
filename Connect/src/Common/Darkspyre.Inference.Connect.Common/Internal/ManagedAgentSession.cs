@@ -639,95 +639,83 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 var retries = new Dictionary<LlmStepRetryKind, int>();
                 LlmChatRequest originalRequest = request;
                 LlmChatResult? result = null;
+                int providerAttempt = 0;
                 try
                 {
                     for (int attempt = 1; ; attempt++)
                     {
-                        ILlmAgentHooks? hooks = _callerServices?.Hooks;
-                        if (hooks is not null)
-                        {
-                            (bool proceed, string? reason) = await hooks.BeforeModelRequestAsync(run.Id, attempt, token).ConfigureAwait(false);
-                            if (!proceed)
-                            {
-                                await CompleteAsync(run, writer, LlmAgentCompletionReason.Refusal, token, reason);
-                                return;
-                            }
-                        }
                         bool replacementStarted = false;
                         bool hostedStarted = false;
-                        bool succeeded = false;
                         try
                         {
-                            try
+                            await foreach (var item in StreamModelAsync(run, originalRequest, request, stepId, retries, writer,
+                                () => ++providerAttempt, token))
                             {
-                                await foreach (var item in StreamModelAsync(run, originalRequest, request, stepId, retries, writer, token))
+                                if (request.Resources is not null)
                                 {
-                                    if (request.Resources is not null)
-                                    {
-                                        try { FenceResourceCallback(token); }
-                                        catch (Exception error) { ExceptionDispatchInfo.Capture(LlmResourcePreparation.AsResourceFailure(error, token)).Throw(); throw; }
-                                    }
-                                    if (result is not null) { throw new InvalidOperationException("Model emitted an event after completion."); }
-                                    if (attempt > 1 && !replacementStarted)
-                                    {
-                                        await writer.WriteAsync(new LlmAgentActivityEvent(ThreadId, run.Id, stepId, string.Empty), token);
-                                        replacementStarted = true;
-                                    }
-                                    switch (item)
-                                    {
-                                        case LlmUsageDeltaEvent usage:
-                                            LlmUsage? runningTotal = run.UsageUnknown ? null
-                                                : UsageTotals.Add(run.Usage, usage.Cumulative, run.UsageCalls == 0);
-                                            await writer.WriteAsync(new LlmAgentUsageEvent(ThreadId, run.Id, stepId,
-                                                usage.Cumulative, runningTotal)
-                                            { ModelId = request.ModelId }, token);
-                                            break;
-                                        case LlmTextDeltaEvent text:
-                                            await writer.WriteAsync(new LlmAgentTextDeltaEvent(ThreadId, run.Id, stepId, text.Delta)
-                                            { Telemetry = run.Telemetry?.Current }, token);
-                                            break;
-                                        case LlmStructuredOutputSnapshotEvent snapshot:
-                                            await writer.WriteAsync(new LlmAgentStructuredOutputSnapshotEvent(
-                                                ThreadId, run.Id, stepId, snapshot.Content.Clone()) { Telemetry = run.Telemetry?.Current }, token);
-                                            break;
-                                        case LlmReasoningDeltaEvent reasoning:
-                                            await writer.WriteAsync(new LlmAgentReasoningDeltaEvent(ThreadId, run.Id, stepId,
-                                                reasoning.Delta, reasoning.IsSummary) { Telemetry = run.Telemetry?.Current }, token);
-                                            break;
-                                        case LlmHostedToolCallStartedEvent hosted:
-                                            hostedStarted = true;
-                                            await writer.WriteAsync(new LlmAgentHostedToolCallStartedEvent(
-                                                ThreadId, run.Id, stepId, hosted.CallId, hosted.Kind, hosted.Name) { Telemetry = run.Telemetry?.Current }, token);
-                                            break;
-                                        case LlmHostedToolCallProgressEvent hosted:
-                                            await writer.WriteAsync(new LlmAgentHostedToolCallProgressEvent(
-                                                ThreadId, run.Id, stepId, hosted.CallId, hosted.Phase), token);
-                                            break;
-                                        case LlmHostedToolCallCompletedEvent { Call.Output: LlmHostedImageOutput image } hosted:
-                                            await WriteImageOutputAsync(run, stepId, hosted.Call, image, writer, token);
-                                            break;
-                                        case LlmHostedToolCallCompletedEvent hosted:
-                                            await writer.WriteAsync(new LlmAgentHostedToolCallCompletedEvent(
-                                                ThreadId, run.Id, stepId, HostedTools.Snapshot(hosted.Call)), token);
-                                            break;
-                                        case LlmCitationEvent citation:
-                                            await writer.WriteAsync(new LlmAgentCitationEvent(
-                                                ThreadId, run.Id, stepId, citation.Citation), token);
-                                            break;
-                                        case LlmChatCompletionEvent completion:
-                                            result = completion.Result;
-                                            await writer.WriteAsync(new LlmAgentCitationsSnapshotEvent(
-                                                ThreadId, run.Id, stepId, result.Citations), token);
-                                            break;
-                                    }
+                                    try { FenceResourceCallback(token); }
+                                    catch (Exception error) { ExceptionDispatchInfo.Capture(LlmResourcePreparation.AsResourceFailure(error, token)).Throw(); throw; }
                                 }
-                                succeeded = result is not null;
-                            }
-                            finally
-                            {
-                                if (hooks is not null) await hooks.AfterModelRequestAsync(run.Id, attempt, succeeded, token).ConfigureAwait(false);
+                                if (result is not null) { throw new InvalidOperationException("Model emitted an event after completion."); }
+                                if (attempt > 1 && !replacementStarted)
+                                {
+                                    await writer.WriteAsync(new LlmAgentActivityEvent(ThreadId, run.Id, stepId, string.Empty), token);
+                                    replacementStarted = true;
+                                }
+                                switch (item)
+                                {
+                                    case LlmUsageDeltaEvent usage:
+                                        LlmUsage? runningTotal = run.UsageUnknown ? null
+                                            : UsageTotals.Add(run.Usage, usage.Cumulative, run.UsageCalls == 0);
+                                        await writer.WriteAsync(new LlmAgentUsageEvent(ThreadId, run.Id, stepId,
+                                            usage.Cumulative, runningTotal)
+                                        { ModelId = request.ModelId }, token);
+                                        break;
+                                    case LlmTextDeltaEvent text:
+                                        await writer.WriteAsync(new LlmAgentTextDeltaEvent(ThreadId, run.Id, stepId, text.Delta)
+                                        { Telemetry = run.Telemetry?.Current }, token);
+                                        break;
+                                    case LlmStructuredOutputSnapshotEvent snapshot:
+                                        await writer.WriteAsync(new LlmAgentStructuredOutputSnapshotEvent(
+                                            ThreadId, run.Id, stepId, snapshot.Content.Clone()) { Telemetry = run.Telemetry?.Current }, token);
+                                        break;
+                                    case LlmReasoningDeltaEvent reasoning:
+                                        await writer.WriteAsync(new LlmAgentReasoningDeltaEvent(ThreadId, run.Id, stepId,
+                                            reasoning.Delta, reasoning.IsSummary) { Telemetry = run.Telemetry?.Current }, token);
+                                        break;
+                                    case LlmHostedToolCallStartedEvent hosted:
+                                        hostedStarted = true;
+                                        await writer.WriteAsync(new LlmAgentHostedToolCallStartedEvent(
+                                            ThreadId, run.Id, stepId, hosted.CallId, hosted.Kind, hosted.Name) { Telemetry = run.Telemetry?.Current }, token);
+                                        break;
+                                    case LlmHostedToolCallProgressEvent hosted:
+                                        await writer.WriteAsync(new LlmAgentHostedToolCallProgressEvent(
+                                            ThreadId, run.Id, stepId, hosted.CallId, hosted.Phase), token);
+                                        break;
+                                    case LlmHostedToolCallCompletedEvent { Call.Output: LlmHostedImageOutput image } hosted:
+                                        await WriteImageOutputAsync(run, stepId, hosted.Call, image, writer, token);
+                                        break;
+                                    case LlmHostedToolCallCompletedEvent hosted:
+                                        await writer.WriteAsync(new LlmAgentHostedToolCallCompletedEvent(
+                                            ThreadId, run.Id, stepId, HostedTools.Snapshot(hosted.Call)), token);
+                                        break;
+                                    case LlmCitationEvent citation:
+                                        await writer.WriteAsync(new LlmAgentCitationEvent(
+                                            ThreadId, run.Id, stepId, citation.Citation), token);
+                                        break;
+                                    case LlmChatCompletionEvent completion:
+                                        result = completion.Result;
+                                        await writer.WriteAsync(new LlmAgentCitationsSnapshotEvent(
+                                            ThreadId, run.Id, stepId, result.Citations), token);
+                                        break;
+                                }
                             }
                             break;
+                        }
+                        catch (ModelRequestRefusedException refusal)
+                        {
+                            await CompleteAsync(run, writer, LlmAgentCompletionReason.Refusal, token, refusal.Reason);
+                            return;
                         }
                         catch (StepResend resend) when (result is null && !token.IsCancellationRequested)
                         {
@@ -1713,39 +1701,68 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
 
     private async IAsyncEnumerable<LlmStreamEvent> StreamModelAsync(LiveRun run, LlmChatRequest originalRequest,
         LlmChatRequest request, string stepId, Dictionary<LlmStepRetryKind, int> retries,
-        ChannelWriter<LlmAgentEvent> writer, [EnumeratorCancellation] CancellationToken token)
+        ChannelWriter<LlmAgentEvent> writer, Func<int> nextAttempt, [EnumeratorCancellation] CancellationToken token)
     {
         while (true)
         {
+            int attempt = nextAttempt();
+            ILlmAgentHooks? hooks = _callerServices?.Hooks;
+            if (hooks is not null)
+            {
+                (bool proceed, string? reason) = await hooks.BeforeModelRequestAsync(run.Id, attempt, token).ConfigureAwait(false);
+                if (!proceed) throw new ModelRequestRefusedException(reason);
+            }
+            bool succeeded = false;
+            bool completed = false;
             bool exposed = false;
             LlmStepRetry? retry = null;
             Exception? failure = null;
-            await using var stream = _stream(request with { Telemetry = run.Telemetry }, token).GetAsyncEnumerator(token);
-            while (true)
+            try
             {
-                bool next;
-                try { next = await stream.MoveNextAsync(); }
-                catch (Exception caught)
+                bool ended = false;
+                await using (var stream = _stream(request with { Telemetry = run.Telemetry }, token).GetAsyncEnumerator(token))
                 {
-                    Exception error = Unwrapped(caught);
-                    retry = token.IsCancellationRequested ? null : _retryPolicy.Decide(error, new(retries, exposed, false));
-                    if (retry is null)
+                    while (true)
                     {
-                        if (ReferenceEquals(error, caught)) throw;
-                        ExceptionDispatchInfo.Throw(error);
+                        bool next;
+                        try { next = await stream.MoveNextAsync(); }
+                        catch (Exception caught)
+                        {
+                            Exception error = Unwrapped(caught);
+                            retry = token.IsCancellationRequested ? null : _retryPolicy.Decide(error, new(retries, exposed, false));
+                            if (retry is null)
+                            {
+                                if (ReferenceEquals(error, caught)) throw;
+                                ExceptionDispatchInfo.Throw(error);
+                            }
+                            if (exposed || retry.NewStep) throw new StepResend(retry, error);
+                            failure = error;
+                            run.UsageUnknown = true;
+                            break;
+                        }
+                        if (!next)
+                        {
+                            ended = true;
+                            break;
+                        }
+                        if (stream.Current is LlmChatCompletionEvent) completed = true;
+                        exposed = true;
+                        yield return stream.Current;
                     }
-                    if (exposed || retry.NewStep) throw new StepResend(retry, error);
-                    failure = error;
-                    run.UsageUnknown = true;
-                    break;
                 }
-                if (!next) { yield break; }
-                exposed = true;
-                yield return stream.Current;
+                if (ended)
+                {
+                    succeeded = completed;
+                    yield break;
+                }
             }
-            int nextAttempt = retries.Values.Sum() + 2;
+            finally
+            {
+                if (hooks is not null) await hooks.AfterModelRequestAsync(run.Id, attempt, succeeded, token).ConfigureAwait(false);
+            }
+            int retryAttempt = retries.Values.Sum() + 2;
             CountRetry(retries, retry!);
-            await writer.WriteAsync(new LlmAgentResponseRecoveryEvent(ThreadId, run.Id, stepId, NextAttempt: nextAttempt)
+            await writer.WriteAsync(new LlmAgentResponseRecoveryEvent(ThreadId, run.Id, stepId, NextAttempt: retryAttempt)
             {
                 Delay = retry!.Delay,
                 Error = failure!.Message
@@ -1765,6 +1782,11 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     } ? provider : error;
 
     private const string HostedReplayMessage = "The model response stream was interrupted. Provider-side work may already have run. This request was not replayed because provider-hosted tools are enabled. Completed application-tool results are retained.";
+
+    private sealed class ModelRequestRefusedException(string? reason) : Exception(reason)
+    {
+        internal string? Reason { get; } = reason;
+    }
 
     private sealed class StepResend(LlmStepRetry retry, Exception failure) : Exception(failure.Message, failure)
     {
