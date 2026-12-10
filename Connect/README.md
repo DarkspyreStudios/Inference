@@ -3596,6 +3596,10 @@ ends. Consumers discard unfinished text and reasoning without changing completed
 replacement event clears transient recovery progress through an empty `LlmAgentActivityEvent`.
 After three interruptions, the turn reports that recovery failed and completed tool results are retained.
 
+`LlmAgentCallerServices.Hooks` lets the caller observe each managed model-request attempt and each automatic
+context-full compaction. A before callback can end the run with its reason. An after callback reports the outcome
+of each allowed operation, including failure. A compaction reports `compacted` only when it installs changed context.
+
 **Accounting:** `ILlmAgentSession.MeasureContextAsync(proposedContext, ct)` returns `LlmRequestAccounting`.
 Session accounting uses base settings
 while idle and the frozen executing model/instructions/tools while paused, including queued steering

@@ -29,8 +29,23 @@ public sealed record LlmAgentCallerServices
     public ILlmConversationTranscript? Transcript { get; init; }
     /// <summary>Nonwaiting operational telemetry for this agent session, or null when unavailable.</summary>
     [JsonIgnore] public ITelemetryIngress? Telemetry { get; init; }
+    /// <summary>Observes model request attempts and automatic context compactions.</summary>
+    public ILlmAgentHooks? Hooks { get; init; }
     /// <inheritdoc />
     public override string ToString() => "LlmAgentCallerServices { <borrowed> }";
+}
+
+/// <summary>Moments inside a managed agent session that the caller follows.</summary>
+public interface ILlmAgentHooks
+{
+    /// <summary>Before a model request attempt. A refusal ends the run with its reason.</summary>
+    ValueTask<(bool Proceed, string? Reason)> BeforeModelRequestAsync(string runId, int attempt, CancellationToken cancellationToken);
+    /// <summary>After an allowed model request attempt, including a failed attempt.</summary>
+    ValueTask AfterModelRequestAsync(string runId, int attempt, bool succeeded, CancellationToken cancellationToken);
+    /// <summary>Before an automatic context-full compaction. A refusal ends the run with its reason.</summary>
+    ValueTask<(bool Proceed, string? Reason)> BeforeCompactionAsync(string runId, CancellationToken cancellationToken);
+    /// <summary>After an allowed automatic compaction. Compacted is true only when a changed context was installed.</summary>
+    ValueTask AfterCompactionAsync(string runId, bool compacted, CancellationToken cancellationToken);
 }
 
 /// <summary>The effect a permission choice has when the caller selects it.</summary>
