@@ -251,8 +251,13 @@ public sealed class LlmModelListCache : IDisposable, IAsyncDisposable
                         string diagnostic = Diagnostic(error.Message, snapshot);
                         // A failed refresh keeps this epoch's last good listing and adds the failure diagnostic: a
                         // connection that stops answering shows its cached rows with the problem, not an empty list.
-                        epoch.Published = new(epoch.Scope.Version, true, epoch.Published?.Listing, diagnostic);
-                        published = true;
+                        // A repeat failure that keeps the same listing and diagnostic changes no fact, so it
+                        // publishes nothing and cannot drive a reader into another production.
+                        if (epoch.Published is not { Listed: true } || epoch.Published.Diagnostic != diagnostic)
+                        {
+                            epoch.Published = new(epoch.Scope.Version, true, epoch.Published?.Listing, diagnostic);
+                            published = true;
+                        }
                     }
                 }
                 CompleteFailure(completion, error);
