@@ -724,7 +724,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 if (_failure is { } failure) { throw failure; }
                 // A turn written and not yet echoed takes the steer too: the CLI queues it behind the turn's input.
                 HostTurn? turn = _host?.Id == turnId ? _host : _written.FirstOrDefault(candidate => candidate.Id == turnId);
-                if (turn is null || turn.Interrupted || turn.Abandoned)
+                if (turn is null || turn.Interrupted || turn.Abandoned || turn.Suspended)
                     throw new LlmSteerNotAdmittedException("The requested turn is not active.");
                 _steers.Add(steerId, turn);
             }
@@ -1058,6 +1058,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             Emit(new LlmAgentTurnCompletedEvent(ThreadId, host.Id, LlmAgentCompletionReason.ToolRequests, null));
             lock (_route)
             {
+                RetireSteers(host);
                 host.Events.Writer.TryComplete();
                 if (_host == host) _host = null;
                 _activeTurnId = null;
@@ -1123,6 +1124,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     lock (_route)
                     {
                         host.Suspended = true;
+                        RetireSteers(host);
                         host.Events.Writer.TryComplete();
                     }
                     return;
@@ -1685,6 +1687,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             {
                 if (target is HostTurn host)
                 {
+                    RetireSteers(host);
                     host.Events.Writer.TryComplete();
                     _host = null;
                 }
@@ -1715,6 +1718,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 waiters = [.. _controlWaiters.Values];
                 calls = [.. _toolCalls];
                 _written.Clear();
+                _steers.Clear();
                 _host = null;
                 _provider = null;
             }
@@ -1775,6 +1779,13 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     new JsonObject { ["subtype"] = "cancel_async_message", ["message_uuid"] = steerId },
                     cancellationToken);
             }
+        }
+
+        // The caller holds _route. Once a host turn's event stream closes, no later lifecycle can reach its observer.
+        private void RetireSteers(HostTurn turn)
+        {
+            foreach (string id in _steers.Where(entry => entry.Value == turn).Select(entry => entry.Key).ToArray())
+                _steers.Remove(id);
         }
 
         /// <summary>
