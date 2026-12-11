@@ -387,6 +387,10 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 () => _connection, () => _resourceAccess, resourceScope);
         }
 
+        private IReadOnlyList<string> _openingSteers = [];
+
+        internal void SetOpeningSteers(IReadOnlyList<string> steerIds) => _openingSteers = steerIds;
+
         public string ThreadId { get; }
 
         public string SessionId { get; }
@@ -580,6 +584,10 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     },
                     cancellationToken);
                 _openingContext = null;
+                IReadOnlyList<string> openingSteers = _openingSteers;
+                _openingSteers = [];
+                foreach (string steerId in openingSteers)
+                    yield return new LlmAgentSteerTakenEvent(ThreadId, turnId, steerId);
 
                 // The reader routes this turn's events here once the CLI echoes the message back.
                 await foreach (LlmAgentEvent item in turn.Events.Reader.ReadAllAsync(cancellationToken))

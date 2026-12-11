@@ -358,8 +358,7 @@ internal sealed partial class ClaudeAgentClient
                     // for that result, so the closing CLI never started it.
                     IReadOnlyList<string> transferred = RecordUnstartedSteers(turn);
                     if (!await ReopenAsync(turn)) return;
-                    foreach (string steerId in transferred)
-                        turn.Write(new LlmAgentSteerTakenEvent(ThreadId, turn.Id, steerId));
+                    lock (_sync) { _inner?.SetOpeningSteers(transferred); }
                     next = Continue(request);
                     continue;
                 }
