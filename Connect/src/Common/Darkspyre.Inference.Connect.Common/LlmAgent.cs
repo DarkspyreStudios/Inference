@@ -357,6 +357,17 @@ public abstract record LlmAgentEvent(string ThreadId, string? TurnId)
     public virtual string? TurnId { get; init; } = TurnId;
 }
 
+/// <summary>The agent took a steered input into a turn.</summary>
+/// <param name="ThreadId">The conversation that received the input.</param>
+/// <param name="TurnId">The turn that received the input.</param>
+/// <param name="SteerId">The caller's identity for the steered input.</param>
+public sealed record LlmAgentSteerTakenEvent(string ThreadId, string TurnId, string SteerId)
+    : LlmAgentEvent(ThreadId, HostedEventFacts.Identity(TurnId));
+
+/// <summary>The runtime knows that it did not admit a steering request.</summary>
+/// <param name="message">The reason the request was not admitted.</param>
+public sealed class LlmSteerNotAdmittedException(string message) : InvalidOperationException(message);
+
 /// <summary>A turn began.</summary>
 /// <param name="ThreadId">The conversation the event belongs to.</param>
 /// <param name="TurnId">The turn the event belongs to.</param>
@@ -695,8 +706,9 @@ public interface ILlmAgentSession : IAsyncDisposable
         LlmAgentTurnRequest request,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Adds input to the running turn.</summary>
+    /// <summary>Adds input to the running turn. The session reports its admission with <see cref="LlmAgentSteerTakenEvent"/>.</summary>
     /// <param name="turnId">The running turn the input joins.</param>
+    /// <param name="steerId">The caller's identity for this input, unique per conversation.</param>
     /// <param name="input">The input content, which cannot be empty.</param>
     /// <param name="attachments">
     /// The binary content sent with the input, as <see cref="LlmAgentTurnRequest.Attachments"/> sends a turn's.
@@ -707,6 +719,7 @@ public interface ILlmAgentSession : IAsyncDisposable
     /// <param name="cancellationToken">Cancels the call.</param>
     Task SteerAsync(
         string turnId,
+        string steerId,
         IReadOnlyList<LlmAgentContent> input,
         IReadOnlyList<LlmMessageAttachment> attachments,
         CancellationToken cancellationToken = default);

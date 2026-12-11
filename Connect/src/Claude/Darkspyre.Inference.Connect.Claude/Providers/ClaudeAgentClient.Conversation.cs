@@ -167,13 +167,12 @@ internal sealed partial class ClaudeAgentClient
         /// Sends <paramref name="input"/> and <paramref name="attachments"/> to the running inner turn. The saved
         /// history records them where the CLI takes them in, when its lifecycle reports it started.
         /// </summary>
-        public async Task SteerAsync(string turnId, IReadOnlyList<LlmAgentContent> input,
+        public async Task SteerAsync(string turnId, string steerId, IReadOnlyList<LlmAgentContent> input,
             IReadOnlyList<LlmMessageAttachment> attachments, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(input);
             ArgumentNullException.ThrowIfNull(attachments);
             ObjectDisposedException.ThrowIf(_retirement is not null, this);
-            string steerId = Guid.NewGuid().ToString();
             ActiveTurn turn;
             ClaudeAgentSession inner;
             string innerTurnId;
@@ -181,7 +180,7 @@ internal sealed partial class ClaudeAgentClient
             {
                 // The inner session accepts only its own turn id.
                 if (_turn is not { } active || active.Id != turnId || active.InnerTurnId is not { } running || _inner is not { } open)
-                    throw new ArgumentException("The requested turn is not active.", nameof(turnId));
+                    throw new LlmSteerNotAdmittedException("The requested turn is not active.");
                 (turn, inner, innerTurnId) = (active, open, running);
                 turn.Steers.Add(steerId, ManagedAgentSession.UserMessage(new LlmAgentTurnRequest { Input = input, Attachments = attachments }));
             }

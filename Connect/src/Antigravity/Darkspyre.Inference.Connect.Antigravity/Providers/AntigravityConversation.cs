@@ -113,9 +113,25 @@ internal sealed class AntigravityConversation : ILlmAgentSession
     public IAsyncEnumerable<LlmAgentEvent> ContinueTurnAsync(LlmAgentTurnContinuation continuation,
         CancellationToken cancellationToken = default) => NativeAgentContract.UnsupportedContinuation(cancellationToken);
 
-    public Task SteerAsync(string turnId, IReadOnlyList<LlmAgentContent> input,
-        IReadOnlyList<LlmMessageAttachment> attachments, CancellationToken cancellationToken = default) =>
-        Inner().SteerAsync(turnId, input, attachments, cancellationToken);
+    public Task SteerAsync(string turnId, string steerId, IReadOnlyList<LlmAgentContent> input,
+        IReadOnlyList<LlmMessageAttachment> attachments, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrWhiteSpace(steerId);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(attachments);
+        if (attachments.Count != 0 || input.Any(item => item is not LlmAgentTextContent))
+            throw new NotSupportedException("Antigravity steering takes text only.");
+        string text = string.Join("\n", input.Cast<LlmAgentTextContent>().Select(item => item.Text));
+        if (text.Length == 0) throw new ArgumentException("Steering requires input.", nameof(input));
+        lock (_sync)
+        {
+            if (_turn is not { Closed: false } turn || turn.Id != turnId)
+                throw new LlmSteerNotAdmittedException("The requested turn is not active.");
+            turn.PendingSteers.Enqueue((steerId, text));
+        }
+        return Task.CompletedTask;
+    }
 
     public Task InterruptAsync(string turnId, CancellationToken cancellationToken = default) =>
         Inner().InterruptAsync(turnId, cancellationToken);
@@ -186,6 +202,7 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         {
             failure = error;
         }
+        lock (_sync) { turn.Closed = true; }
         turn.Writer.TryComplete(failure);
     }
 
@@ -204,46 +221,71 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         turn.PendingInput = null;
 
         AntigravityAgentSession inner = Inner();
-        LlmAgentTurnCompletedEvent? completion = null;
-        try
+        LlmAgentTurnRequest next = request;
+        (string SteerId, string Text)[] sent = [];
+        while (true)
         {
-            await foreach (LlmAgentEvent item in inner.RunTurnAsync(request, token).ConfigureAwait(false))
+            LlmAgentTurnCompletedEvent? completion = null;
+            inner.InputSent = sent.Length == 0 ? null : () => RecordContinuation(turn);
+            try
             {
-                foreach (LlmAgentContextEntry entry in turn.Record.Apply(item)) _history.Upsert(entry);
-                switch (item)
+                await foreach (LlmAgentEvent item in inner.RunTurnAsync(next, token).ConfigureAwait(false))
                 {
-                    case LlmAgentTurnStartedEvent:
-                        break;
-                    case LlmAgentTurnCompletedEvent completed:
-                        completion = completed;
-                        break;
-                    case LlmAgentUsageEvent usage:
-                        // Each AGY session reports totals for its own turn only.
-                        turn.Usage.InnerTotals = usage.RunTotals;
-                        turn.Write(usage with { ThreadId = ThreadId, TurnId = turn.Id, RunTotals = turn.Usage.Totals(usage.RunTotals) });
-                        break;
-                    case LlmAgentCompactedEvent compacted:
-                        turn.Write(compacted with { ThreadId = ThreadId, TurnId = turn.Id, ContextRevision = _history.Saved.Revision });
-                        break;
-                    default:
-                        turn.Write(item with { ThreadId = ThreadId, TurnId = turn.Id });
-                        break;
+                    lock (_sync)
+                    {
+                        foreach (LlmAgentContextEntry entry in turn.Record.Apply(item)) _history.Upsert(entry);
+                    }
+                    switch (item)
+                    {
+                        case LlmAgentTurnStartedEvent started:
+                            lock (_sync) { turn.InnerTurnId = started.TurnId; }
+                            break;
+                        case LlmAgentTurnCompletedEvent completed:
+                            completion = completed;
+                            break;
+                        case LlmAgentUsageEvent usage:
+                            turn.Usage.InnerTotals = usage.RunTotals;
+                            turn.Write(usage with { ThreadId = ThreadId, TurnId = turn.Id, RunTotals = turn.Usage.Totals(usage.RunTotals) });
+                            break;
+                        case LlmAgentCompactedEvent compacted:
+                            turn.Write(compacted with { ThreadId = ThreadId, TurnId = turn.Id, ContextRevision = _history.Saved.Revision });
+                            break;
+                        default:
+                            turn.Write(item with { ThreadId = ThreadId, TurnId = turn.Id });
+                            break;
+                    }
                 }
             }
+            finally
+            {
+                inner.InputSent = null;
+                lock (_sync) { turn.InnerTurnId = null; }
+                turn.Usage.FoldInner();
+            }
+            if (inner.FirstStepUsage is { InputTokens: int firstInput } first)
+                _history.ObserveReport(turn.ModelId, firstInput, first.OutputTokens);
+            if (inner.LastStepUsage is { InputTokens: int lastInput } last)
+                _history.ObserveReport(turn.ModelId, lastInput, last.OutputTokens);
+            if (completion is null)
+                throw new LlmProviderException("Antigravity CLI ended the turn without a result.", LlmTransport.GoogleAntigravityCli,
+                    providerCode: "antigravity_cli_invalid_response");
+            lock (_sync)
+            {
+                sent = completion.Reason == LlmAgentCompletionReason.Completed ? [.. turn.PendingSteers] : [];
+                if (sent.Length != 0)
+                {
+                    turn.PendingSteers.Clear();
+                    turn.InFlight = sent;
+                }
+                else turn.Closed = true;
+            }
+            if (sent.Length == 0)
+            {
+                turn.Write(completion with { ThreadId = ThreadId, TurnId = turn.Id });
+                return;
+            }
+            next = request with { Input = [new LlmAgentTextContent(string.Join("\n\n", sent.Select(steer => steer.Text)))], Attachments = [] };
         }
-        finally
-        {
-            turn.Usage.FoldInner();
-        }
-        // The next measure starts from the last response's report; the first response's report teaches the rate.
-        if (inner.FirstStepUsage is { InputTokens: int firstInput } first)
-            _history.ObserveReport(turn.ModelId, firstInput, first.OutputTokens);
-        if (inner.LastStepUsage is { InputTokens: int lastInput } last)
-            _history.ObserveReport(turn.ModelId, lastInput, last.OutputTokens);
-        if (completion is null)
-            throw new LlmProviderException("Antigravity CLI ended the turn without a result.", LlmTransport.GoogleAntigravityCli,
-                providerCode: "antigravity_cli_invalid_response");
-        turn.Write(completion with { ThreadId = ThreadId, TurnId = turn.Id });
     }
 
     /// <summary>
@@ -371,6 +413,7 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         {
             if (_retirement is null)
             {
+                session.SetSteerDelivery(TakeToolSteers);
                 _inner = session;
                 return _history.Install(opening, replaceHistory, resumedNatively);
             }
@@ -411,6 +454,42 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         return _history.EstimateTextAsync(turn?.ModelId ?? _modelId, text, cancellationToken);
     }
 
+    private IReadOnlyList<string> TakeToolSteers(string innerTurnId)
+    {
+        lock (_sync)
+        {
+            if (_turn is not { Closed: false } turn || turn.InnerTurnId != innerTurnId) return [];
+            RecordContinuation(turn);
+            if (turn.PendingSteers.Count == 0) return [];
+            (string SteerId, string Text)[] taken = [.. turn.PendingSteers];
+            turn.PendingSteers.Clear();
+            RecordTaken(turn, taken);
+            return [.. taken.Select(steer => steer.Text)];
+        }
+    }
+
+    private void RecordContinuation(ActiveTurn turn)
+    {
+        lock (_sync)
+        {
+            if (turn.InFlight is not { } taken) return;
+            turn.InFlight = null;
+            RecordTaken(turn, taken);
+        }
+    }
+
+    private void RecordTaken(ActiveTurn turn, IReadOnlyList<(string SteerId, string Text)> taken)
+    {
+        lock (_sync)
+        {
+            foreach ((string steerId, string text) in taken)
+            {
+                _history.Upsert(new LlmAgentContextEntry(turn.Record.Steer(), turn.Id, new("user", text)));
+                turn.Write(new LlmAgentSteerTakenEvent(ThreadId, turn.Id, steerId));
+            }
+        }
+    }
+
     /// <summary>One running turn: its id, model, record, stream and cancellation.</summary>
     private sealed class ActiveTurn(string id, string modelId, ChannelWriter<LlmAgentEvent> writer, CancellationToken token)
     {
@@ -421,6 +500,10 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         public ChannelWriter<LlmAgentEvent> Writer { get; } = writer;
         public CancellationToken Token { get; } = token;
         public TurnUsage Usage { get; } = new();
+        public Queue<(string SteerId, string Text)> PendingSteers { get; } = new();
+        public (string SteerId, string Text)[]? InFlight { get; set; }
+        public bool Closed { get; set; }
+        public string? InnerTurnId { get; set; }
         // The turn's input before it is recorded; measures and compaction count it.
         public LlmChatMessage? PendingInput { get; set; }
 

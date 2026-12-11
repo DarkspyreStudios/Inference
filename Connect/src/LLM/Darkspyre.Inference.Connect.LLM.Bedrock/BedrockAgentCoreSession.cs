@@ -356,11 +356,13 @@ internal sealed class BedrockAgentCoreSession : ILlmAgentSession
 
     public Task SteerAsync(
         string turnId,
+        string steerId,
         IReadOnlyList<LlmAgentContent> input,
         IReadOnlyList<LlmMessageAttachment> attachments,
         CancellationToken cancellationToken = default)
     {
         _ = turnId;
+        _ = steerId;
         _ = input;
         _ = attachments;
         _ = cancellationToken;

@@ -260,8 +260,8 @@ in its own message by the attachment notice, so any history opens.
 | SupportsContextStatus | Supported | Supported | Supported | Supported | Supported |
 | SupportsCompactionHandoff | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported |
 | SupportsNativeResume | Unsupported | Unsupported | Supported | Supported | Unsupported |
-| SupportsSteering | Supported | Supported | Supported | Unsupported | Supported |
-| SupportsSteeringAttachments | Unsupported | Unsupported | Supported | Unsupported | Unsupported |
+| SupportsSteering | Supported | Supported | Supported | Supported | Supported |
+| SupportsSteeringAttachments | Model-dependent | Model-dependent | Supported | Unsupported | Model-dependent |
 | SupportsInterrupt | Supported | Supported | Supported | Unsupported | Supported |
 | SupportsExternalToolHandoff | Supported | Supported | Unknown | Unsupported | Supported |
 | ResourceObservation | Unsupported | Unsupported | Supported | Unsupported | Unsupported |
@@ -4756,9 +4756,10 @@ attachment access must survive reopen or live compaction. Keep the original file
 cache affinity is not file storage.
 
 Managed sessions expose `ThreadId` and `SessionId`, explicit interrupt, safe-boundary steering,
-and host context operations. A managed steer joins the running turn as text, so it reports
-`SupportsSteeringAttachments` Unsupported and throws `NotSupportedException` for a steer with attachments rather
-than dropping them. Codex and Claude continue, fork and rewind by starting a new session with the cut
+and host context operations. A managed steer joins the running turn with its input and attachments at the next model step.
+`SupportsSteeringAttachments` is supported when the selected model can take prompt images or documents, including unknown
+capability values. Unsupported attachment kinds are refused before the steer is queued. Each taken steer emits its caller's
+steer ID in `LlmAgentSteerTakenEvent`. Codex and Claude continue, fork and rewind by starting a new session with the cut
 history; `ResumeSessionAsync` refuses on both. Claude supports interrupt and steering. Tools return
 text plus provider-neutral image/document attachments. On Codex, an image URL in a turn's input
 becomes the text `[Image: {url}]`. Claude receives tool-result resources inline in the bridge's MCP results;
@@ -4770,8 +4771,8 @@ sessions that run their calls add `update_plan` after the Host's tools, and `loa
 instructions when a `SkillFolders` folder holds a `SKILL.md`. Inference answers both (`Plan updated.`, or the
 SKILL.md text and the skill's folder); a Host tool of either name is used in its place.
 
-A Claude steer is a user message written to the CLI with `priority: "next"` and `origin: {kind: "human"}`, keyed by a
-new uuid. It carries the attachments passed to `SteerAsync` as the content blocks of that message, the same blocks a
+A Claude steer is a user message written to the CLI with `priority: "next"` and `origin: {kind: "human"}`, keyed by the
+caller's steer ID as its uuid. It carries the attachments passed to `SteerAsync` as the content blocks of that message, the same blocks a
 turn's attachments become, so `SupportsSteeringAttachments` is Supported. They take the turn path's normalization,
 reference validation and resource inlining: an attachment the model or route cannot take is left out and named in a
 text block of the same message. The steer does not wait for the turn gate, and its echo never starts a host turn. During a tool call the CLI adds
@@ -4779,9 +4780,13 @@ the steer to the tool results of the same turn. When the steer arrives as the mo
 with `queued_turn_count` above 0 and then starts its own turn for the steer. The host turn stays open across both CLI
 turns and completes at the second result; its usage request ids carry a suffix per CLI turn, and its run totals add
 them. The steer's `command_lifecycle` frames, keyed by `command_uuid`, track it: `started` records it in the saved
-history at that point of the turn; `cancelled`, `discarded` or `refused` before `started` reports a warning on the
+history and emits `LlmAgentSteerTakenEvent` at that point of the turn; `cancelled`, `discarded` or `refused` before `started` reports a warning on the
 turn. An interrupt first withdraws the turn's unstarted steers with `cancel_async_message`. A steer still unstarted
 when the conversation reopens the CLI is recorded in the history the new CLI opens with.
+
+Antigravity queues text steers for the running host turn. The next host-tool result carries them as model-audience text;
+if a successful inner turn ends first, the conversation sends the pending messages in another inner turn under the same
+host turn. It reports each input when taken. A failed or interrupted inner turn ends without hiding the failure.
 
 ## AWS Bedrock AgentCore Harness transport
 

@@ -244,7 +244,7 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
         process.Push(ToolCall("c1", 1));
         await entered.Task.WaitAsync(limit.Token);
 
-        await session.SteerAsync(turnId, [new LlmAgentTextContent("Also end with BANANA.")], [], limit.Token);
+        await session.SteerAsync(turnId, Guid.NewGuid().ToString("N"), [new LlmAgentTextContent("Also end with BANANA.")], [], limit.Token);
 
         string steerId = await process.WaitForUserMessage(limit.Token, index: 1);
         JsonElement steer = process.Writes().Single(root => root.GetProperty("type").GetString() == "user"

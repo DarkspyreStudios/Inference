@@ -682,25 +682,18 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             }
         }
 
-        public Task SteerAsync(
-            string turnId,
-            IReadOnlyList<LlmAgentContent> input,
-            IReadOnlyList<LlmMessageAttachment> attachments,
-            CancellationToken cancellationToken = default) =>
-            SteerAsync(turnId, Guid.NewGuid().ToString(), input, attachments, cancellationToken);
-
         /// <summary>
         /// Writes <paramref name="input"/> and <paramref name="attachments"/> as a user message with
         /// <c>priority: "next"</c>, keyed by <paramref name="steerId"/>. The CLI takes it into the running turn at the
         /// next model step, or starts its own turn for it once the running one ends; either way its output stays in the
         /// host turn. The steer does not wait for the turn gate, and its echo never starts a host turn.
         /// </summary>
-        internal async Task SteerAsync(
+        public async Task SteerAsync(
             string turnId,
             string steerId,
             IReadOnlyList<LlmAgentContent> input,
             IReadOnlyList<LlmMessageAttachment> attachments,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken = default)
         {
             using LlmOperationLifetime.Lease operation = _lifetime.Enter(cancellationToken);
             cancellationToken = operation.Token;
@@ -724,7 +717,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 // A turn written and not yet echoed takes the steer too: the CLI queues it behind the turn's input.
                 HostTurn? turn = _host?.Id == turnId ? _host : _written.FirstOrDefault(candidate => candidate.Id == turnId);
                 if (turn is null || turn.Interrupted || turn.Abandoned)
-                    throw new ArgumentException("The requested turn is not active.", nameof(turnId));
+                    throw new LlmSteerNotAdmittedException("The requested turn is not active.");
                 _steers.Add(steerId, turn);
             }
             try
@@ -1801,6 +1794,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             }
             bool started = state == "started";
             _steerSettled(steerId, started);
+            if (started) turn.Events.Writer.TryWrite(new LlmAgentSteerTakenEvent(ThreadId, turn.Id, steerId));
             if (!started && !turn.Interrupted && !turn.Abandoned)
                 Emit(new LlmAgentWarningEvent(ThreadId, turn.Id, $"Claude CLI did not deliver the steering message (state '{state}')."));
         }

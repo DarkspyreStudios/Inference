@@ -38,6 +38,12 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
     private readonly LlmConnection _connection;
     // The session's host tools, when it offers any; their session ID reaches AGY's MCP program through the environment.
     private readonly AntigravityHostTools? _hostTools;
+    internal Action? InputSent { get; set; }
+
+    internal void SetSteerDelivery(Func<string, IReadOnlyList<string>> delivery)
+    {
+        if (_hostTools is not null) _hostTools.SteerDelivery = delivery;
+    }
     private readonly HashSet<(int Generation, int Index)> _accountedSteps = [];
     private readonly NoAgentResources _resources = new(LlmAgentResourceStopStatus.Unknown);
     private readonly LlmOperationLifetime _retirement = new();
@@ -154,7 +160,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         using LlmOperationLifetime.Lease operation = _retirement.Enter(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
-        return Task.FromResult(AntigravityNativeAgent.Capabilities);
+        return Task.FromResult(AntigravityNativeAgent.Capabilities with { SupportsSteering = InferenceSupport.Unsupported });
     }
 
     public Task<LlmRequestAccounting> MeasureContextAsync(
@@ -283,6 +289,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             cancellationToken.ThrowIfCancellationRequested();
 
             string? writeFailure = await WritePromptAsync(prompt, cancellationToken).ConfigureAwait(false);
+            if (writeFailure is null) InputSent?.Invoke();
             string? openingNotice = null;
             if (introduces && writeFailure is null)
             {
@@ -372,6 +379,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
 
     public Task SteerAsync(
         string turnId,
+        string steerId,
         IReadOnlyList<LlmAgentContent> input,
         IReadOnlyList<LlmMessageAttachment> attachments,
         CancellationToken cancellationToken = default)

@@ -402,23 +402,27 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         yield break;
     }
 
-    public Task SteerAsync(string turnId, IReadOnlyList<LlmAgentContent> input,
+    public Task SteerAsync(string turnId, string steerId, IReadOnlyList<LlmAgentContent> input,
         IReadOnlyList<LlmMessageAttachment> attachments, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrWhiteSpace(steerId);
+        ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(attachments);
-        // This runtime adds a steer to the running turn as text, so attachments would be lost instead of sent.
-        if (attachments.Count > 0)
-            throw new NotSupportedException("This runtime's steer channel carries no binary attachments.");
-        string text = TextContent(input);
-        if (text.Length == 0) { throw new ArgumentException("Steering requires nonempty text."); }
+        LlmChatMessage message = UserMessage(ClientTools.Snapshot(new LlmAgentTurnRequest { Input = input, Attachments = attachments }));
+        if (message.Content.Length == 0 && attachments.Count == 0) throw new ArgumentException("Steering requires input.");
         lock (_sync)
         {
             ThrowIfDisposed();
-            LiveRun run = RequireRun(turnId);
+            LiveRun run = _run is { Terminal: false } active && active.Id == turnId ? active
+                : throw new LlmSteerNotAdmittedException("The turn ID is stale or terminal.");
             if (Capabilities.SupportsSteering != InferenceSupport.Supported)
                 throw new NotSupportedException("The selected model does not support steering.");
-            run.Steering.Enqueue(text);
+            LlmProviderCapabilities capabilities = _capabilities(run.Turn.ModelId ?? _options.ModelId);
+            foreach (LlmMessageAttachment attachment in attachments)
+                if (LlmRequestNormalizer.Omission(attachment, capabilities, _callerServices?.Resources is not null) is { } reason)
+                    throw new NotSupportedException(reason);
+            run.Steering.Enqueue((steerId, message));
             return Task.CompletedTask;
         }
     }
@@ -610,13 +614,16 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 ContextEstimate? estimate;
                 IInferenceResourceAccess? access;
                 InferenceResourceReference[] references;
+                List<string> taken;
                 lock (_sync)
                 {
+                    taken = AdmitSteering(run);
                     access = _callerServices?.Resources;
                     references = [.. ResourceReferences(_context, run.Turn)];
                 }
+                foreach (string steerId in taken)
+                    await writer.WriteAsync(new LlmAgentSteerTakenEvent(ThreadId, run.Id, steerId), token);
                 var resources = await ResolveResourcesAsync(access, references, token).ConfigureAwait(false);
-                lock (_sync) { AdmitSteering(run); }
                 (request, estimate, status) = await MeasureStepAsync(run, resources, token).ConfigureAwait(false);
                 await writer.WriteAsync(new LlmAgentContextStatusEvent(ThreadId, run.Id, status), token);
                 if (status.NeedsCompaction is true && !preserve)
@@ -1566,6 +1573,10 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             return ClientTools.ManagedCapabilities(capabilities) with
             {
                 HostedTools = capabilities.HostedTools,
+                SupportsSteeringAttachments = capabilities.Agent.SupportsSteering == InferenceSupport.Supported
+                    && (capabilities.SupportsPromptImages != InferenceSupport.Unsupported
+                        || capabilities.SupportsPromptDocuments != InferenceSupport.Unsupported)
+                    ? InferenceSupport.Supported : InferenceSupport.Unsupported,
                 CompactionSide = ProviderCompaction(modelId) is null ? LlmCompactionSide.Host : LlmCompactionSide.Provider
             };
         }
@@ -1585,16 +1596,19 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         null => throw new ArgumentNullException(nameof(input)),
         _ => throw new NotSupportedException("Unknown agent content.")
     }));
-    private void AdmitSteering(LiveRun run)
+    private List<string> AdmitSteering(LiveRun run)
     {
-        while (run.Steering.TryDequeue(out var text))
+        List<string> taken = [];
+        while (run.Steering.TryDequeue(out var steer))
         {
-            _context = Append(_context, new LlmAgentContextEntry(NewId(), run.Id, new("user", text)));
+            _context = Append(_context, new LlmAgentContextEntry(NewId(), run.Id, steer.Message));
+            taken.Add(steer.SteerId);
         }
+        return taken;
     }
     private static LlmAgentContext WithQueuedSteering(LlmAgentContext context, LiveRun run) => context with
     {
-        Entries = [.. context.Entries, .. run.Steering.Select(text => new LlmAgentContextEntry(NewId(), run.Id, new("user", text)))]
+        Entries = [.. context.Entries, .. run.Steering.Select(steer => new LlmAgentContextEntry(NewId(), run.Id, steer.Message))]
     };
     private static LlmAgentContext Append(LlmAgentContext context, LlmAgentContextEntry entry, bool increment = true) =>
         context with { Entries = [.. context.Entries, entry], Revision = increment ? checked(context.Revision + 1) : context.Revision };
@@ -1725,7 +1739,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         public string Id { get; } = id;
         public LlmAgentTurnRequest Turn { get; } = turn;
         public CancellationTokenSource Cancellation { get; } = new();
-        public Queue<string> Steering { get; } = new();
+        public Queue<(string SteerId, LlmChatMessage Message)> Steering { get; } = new();
         public int Iterations { get; set; }
         public int UsageCalls { get; set; }
         public LlmAgentFailureKind? LocalFailure { get; set; }

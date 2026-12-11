@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Darkspyre.Inference.Common.LLM;
 using Darkspyre.Inference.Common.Resources;
 using Darkspyre.Inference.Connect.HostTools;
@@ -37,6 +38,7 @@ internal sealed class AntigravityHostTools : IAsyncDisposable
     private HostToolsClient? _client;
     private IAsyncDisposable? _registration;
     private Turn? _turn;
+    internal Func<string, IReadOnlyList<string>>? SteerDelivery { get; set; }
 
     private AntigravityHostTools(McpToolBridge bridge) => _bridge = bridge;
 
@@ -198,6 +200,12 @@ internal sealed class AntigravityHostTools : IAsyncDisposable
             return JsonSerializer.SerializeToElement(McpToolBridge.TextResult("The tool call was cancelled.", isError: true));
         }
         if (step is { } completed) _completed[completed] = outcome.Event;
+        if (SteerDelivery?.Invoke(turn.TurnId) is { Count: > 0 } steers)
+        {
+            if (outcome.Result["content"] is not JsonArray content)
+                outcome.Result["content"] = content = new JsonArray();
+            foreach (string text in steers) content.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+        }
         return JsonSerializer.SerializeToElement(outcome.Result);
     }
 

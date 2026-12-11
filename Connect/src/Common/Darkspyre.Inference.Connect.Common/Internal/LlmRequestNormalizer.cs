@@ -137,7 +137,7 @@ internal static class LlmRequestNormalizer
     private const string RouteOmits = "The transport cannot carry this attachment.";
 
     /// <summary>Why an attachment is left out of the request that is sent, or null when it is sent.</summary>
-    private static string? Omission(LlmMessageAttachment attachment, LlmProviderCapabilities capabilities, bool hasResourceAccess)
+    internal static string? Omission(LlmMessageAttachment attachment, LlmProviderCapabilities capabilities, bool hasResourceAccess)
     {
         ArgumentNullException.ThrowIfNull(attachment);
         bool images = capabilities.SupportsPromptImages != InferenceSupport.Unsupported;
