@@ -4781,8 +4781,9 @@ with `queued_turn_count` above 0 and then starts its own turn for the steer. The
 turns and completes at the second result; its usage request ids carry a suffix per CLI turn, and its run totals add
 them. The steer's `command_lifecycle` frames, keyed by `command_uuid`, track it: `started` records it in the saved
 history and emits `LlmAgentSteerTakenEvent` at that point of the turn; `cancelled`, `discarded` or `refused` before `started` reports a warning on the
-turn. An interrupt first withdraws the turn's unstarted steers with `cancel_async_message`. A steer still unstarted
-when the conversation reopens the CLI is recorded in the history the new CLI opens with.
+turn. An interrupt first withdraws the turn's unstarted steers with `cancel_async_message`. When the conversation reopens
+the CLI, a confirmed write not yet started moves into the new opening and reports taken after the reopen succeeds. An
+uncertain write stays correlated for a later lifecycle but is never replayed into a new opening.
 
 Antigravity queues text steers for the running host turn. The next host-tool result carries them as model-audience text;
 if a successful inner turn ends first, the conversation sends the pending messages in another inner turn under the same

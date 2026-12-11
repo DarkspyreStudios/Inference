@@ -720,30 +720,22 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     throw new LlmSteerNotAdmittedException("The requested turn is not active.");
                 _steers.Add(steerId, turn);
             }
-            try
-            {
-                await WriteJsonLineAsync(
-                    new JsonObject
+            await WriteJsonLineAsync(
+                new JsonObject
+                {
+                    ["type"] = "user",
+                    ["session_id"] = string.Empty,
+                    ["uuid"] = steerId,
+                    ["priority"] = "next",
+                    ["origin"] = new JsonObject { ["kind"] = "human" },
+                    ["message"] = new JsonObject
                     {
-                        ["type"] = "user",
-                        ["session_id"] = string.Empty,
-                        ["uuid"] = steerId,
-                        ["priority"] = "next",
-                        ["origin"] = new JsonObject { ["kind"] = "human" },
-                        ["message"] = new JsonObject
-                        {
-                            ["role"] = "user",
-                            ["content"] = content
-                        },
-                        ["parent_tool_use_id"] = null
+                        ["role"] = "user",
+                        ["content"] = content
                     },
-                    cancellationToken);
-            }
-            catch
-            {
-                lock (_route) { _steers.Remove(steerId); }
-                throw;
-            }
+                    ["parent_tool_use_id"] = null
+                },
+                cancellationToken);
         }
 
         public async Task InterruptAsync(

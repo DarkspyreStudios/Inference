@@ -182,13 +182,15 @@ internal sealed partial class ClaudeAgentClient
                 if (_turn is not { } active || active.Id != turnId || active.InnerTurnId is not { } running || _inner is not { } open)
                     throw new LlmSteerNotAdmittedException("The requested turn is not active.");
                 (turn, inner, innerTurnId) = (active, open, running);
-                turn.Steers.Add(steerId, ManagedAgentSession.UserMessage(new LlmAgentTurnRequest { Input = input, Attachments = attachments }));
+                turn.Steers.Add(steerId, new SteerEntry(ManagedAgentSession.UserMessage(
+                    new LlmAgentTurnRequest { Input = input, Attachments = attachments })));
             }
             try
             {
                 await inner.SteerAsync(innerTurnId, steerId, input, attachments, cancellationToken);
+                lock (_sync) { if (turn.Steers.TryGetValue(steerId, out SteerEntry? entry)) entry.Confirmed = true; }
             }
-            catch
+            catch (LlmSteerNotAdmittedException)
             {
                 lock (_sync) { turn.Steers.Remove(steerId); }
                 throw;
@@ -354,8 +356,10 @@ internal sealed partial class ClaudeAgentClient
                 {
                     // Decision point (b) stopped the inner turn with the step's last result unwritten. A steer waits
                     // for that result, so the closing CLI never started it.
-                    RecordUnstartedSteers(turn);
+                    IReadOnlyList<string> transferred = RecordUnstartedSteers(turn);
                     if (!await ReopenAsync(turn)) return;
+                    foreach (string steerId in transferred)
+                        turn.Write(new LlmAgentSteerTakenEvent(ThreadId, turn.Id, steerId));
                     next = Continue(request);
                     continue;
                 }
@@ -679,22 +683,25 @@ internal sealed partial class ClaudeAgentClient
         {
             lock (_sync)
             {
-                if (generation != _generation || _turn is not { } turn || !turn.Steers.Remove(steerId, out LlmChatMessage? message)) return;
-                if (started) _history.Upsert(new LlmAgentContextEntry(turn.Record.Steer(), turn.Id, message));
+                if (generation != _generation || _turn is not { } turn || !turn.Steers.Remove(steerId, out SteerEntry? entry)) return;
+                if (started) _history.Upsert(new LlmAgentContextEntry(turn.Record.Steer(), turn.Id, entry.Message));
             }
         }
 
-        /// <summary>
-        /// Records the turn's steers the closing inner session never started, so the next CLI session receives them in
-        /// its opening.
-        /// </summary>
-        private void RecordUnstartedSteers(ActiveTurn turn)
+        /// <summary>Moves confirmed unstarted steers into the next opening; an uncertain write is never replayed.</summary>
+        private List<string> RecordUnstartedSteers(ActiveTurn turn)
         {
             lock (_sync)
             {
-                foreach (LlmChatMessage message in turn.Steers.Values)
-                    _history.Upsert(new LlmAgentContextEntry(turn.Record.Steer(), turn.Id, message));
+                List<string> transferred = [];
+                foreach ((string steerId, SteerEntry entry) in turn.Steers)
+                {
+                    if (!entry.Confirmed) continue;
+                    _history.Upsert(new LlmAgentContextEntry(turn.Record.Steer(), turn.Id, entry.Message));
+                    transferred.Add(steerId);
+                }
                 turn.Steers.Clear();
+                return transferred;
             }
         }
 
@@ -779,6 +786,12 @@ internal sealed partial class ClaudeAgentClient
         }
 
         /// <summary>One running outer turn: its id, record, stream and cancellation, and the inner turn it forwards.</summary>
+        private sealed class SteerEntry(LlmChatMessage message)
+        {
+            public LlmChatMessage Message { get; } = message;
+            public bool Confirmed { get; set; }
+        }
+
         private sealed class ActiveTurn(string id, TurnRecord record, ChannelWriter<LlmAgentEvent> writer,
             CancellationTokenSource cancellation)
         {
@@ -792,7 +805,7 @@ internal sealed partial class ClaudeAgentClient
             public string ModelId { get; set; } = string.Empty;
             public string? InnerTurnId { get; set; }
             // Steers sent in this turn and not yet settled, by id, as the saved history records them; _sync guards it.
-            public Dictionary<string, LlmChatMessage> Steers { get; } = new(StringComparer.Ordinal);
+            public Dictionary<string, SteerEntry> Steers { get; } = new(StringComparer.Ordinal);
             public bool Interrupted { get; set; }
             public bool Refused { get; set; }
             // The turn's input before it is recorded; measures and compaction count it.
