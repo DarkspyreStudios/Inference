@@ -40,7 +40,8 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
     /// <summary>Reports the settings the payload builds for the model's turns, deciding each from what
     /// <see cref="AnthropicModelProfiles.Fields"/> actually returns for the effective profile at each offered reasoning
     /// level and at no level: a budget raises max_tokens, an effort level adds an effort, and a profile whose levels all
-    /// map to none sends no budget and keeps the output cap at the client default.</summary>
+    /// map to none sends no budget and keeps the output cap at the client default. An empty level list is unconstrained
+    /// rather than none, so one positive level is probed as well.</summary>
     public override IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
     {
         List<LlmRequestSetting> settings = [.. base.DescribeRequestSettings(connection, modelId)];
@@ -53,6 +54,12 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
         bool effortEmitted = false;
         bool summariesEmitted = false;
         List<LlmReasoningLevel?> offered = profile.ReasoningLevels.Select(level => (LlmReasoningLevel?)level).ToList();
+        if (offered.Count == 0)
+        {
+            // MapReasoning treats an empty level list as unconstrained and accepts any positive level, so the
+            // payload can send an effort or a budget the null probe alone would miss.
+            offered.Add(LlmReasoningLevel.High);
+        }
         offered.Add(null);
         foreach (LlmReasoningLevel? level in offered)
         {
