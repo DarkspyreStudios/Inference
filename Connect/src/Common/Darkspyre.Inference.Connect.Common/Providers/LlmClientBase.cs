@@ -26,6 +26,10 @@ internal abstract class LlmClientBase(HttpClient http) : ILlmClient, ILlmResourc
         return LlmCapabilityOverrideLookup.Apply(DefaultCapabilities, connection, modelId, OffersUsageDeltas);
     }
 
+    /// <summary>The seven required request settings, each reported as not sent; a client that sends more overrides this.</summary>
+    public virtual IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId) =>
+        [.. LlmRequestSettingNames.Required.Select(name => new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent))];
+
     public abstract IAsyncEnumerable<LlmStreamEvent> StreamAsync(
         LlmConnection connection,
         LlmChatRequest request,

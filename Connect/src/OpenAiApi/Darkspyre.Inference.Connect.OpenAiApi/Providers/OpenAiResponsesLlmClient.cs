@@ -1,6 +1,7 @@
 using Darkspyre.Inference.Common;
 using Darkspyre.Inference.Common.LLM;
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -30,6 +31,22 @@ internal sealed class OpenAiResponsesLlmClient(HttpClient http)
     /// <summary>An OpenAI API model that does not reason gets no reasoning object (B4).</summary>
     protected override bool SendsReasoning(LlmProviderCapabilities capabilities) =>
         capabilities.SupportsReasoning != InferenceSupport.Unsupported;
+
+    /// <summary>Reports the model's thinking budget from its own override, using the same lookup and endpoint check the
+    /// payload uses, only for a non-OpenAI endpoint; a connection-wide budget is never reported.</summary>
+    public override IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
+    {
+        List<LlmRequestSetting> settings = [.. base.DescribeRequestSettings(connection, modelId)];
+        if (!OpenAiApiDefinition.Value.ServiceTiers!.IsDefaultOn(connection.Endpoint)
+            && LlmCapabilityOverrideLookup.ThinkingTokenBudget(connection, modelId) is { } budget)
+        {
+            int index = settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.ThinkingBudget);
+            settings[index] = new(LlmRequestSettingNames.ThinkingBudget, budget.ToString(CultureInfo.InvariantCulture),
+                LlmRequestSettingSource.Model);
+        }
+
+        return settings;
+    }
 
     /// <summary>The OpenAI rate-limit headers of the response.</summary>
     protected override LlmAccountUsageSnapshot? ObserveAccountUsage(HttpResponseMessage response) =>

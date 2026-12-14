@@ -810,6 +810,21 @@ public sealed partial class LlmProviderService : ILlmTextTokenizer, IDisposable,
             : connection;
     }
 
+    /// <summary>Attaches only the model list already published at the connection's current version, without provider
+    /// work; a connection with no published list keeps no catalog and its client uses its family table.</summary>
+    internal LlmConnection AttachPublishedCatalog(string connectionId, LlmConnection connection)
+    {
+        LlmPublishedModelList? published = _modelLists.ReadPublished(connectionId, connection.Version);
+        return published is { Listed: true, Listing: { } listing }
+            ? connection with
+            {
+                Catalog = listing.Models,
+                SupportsModelReservations = listing.SupportsReservations,
+                ModelOwner = listing.SupportsReservations ? connection.ModelOwner : null
+            }
+            : connection;
+    }
+
     private async Task<LlmConnection> AttachCatalogCoreAsync(string connectionId, LlmConnection connection,
         ILlmClient client, CancellationToken cancellationToken)
     {

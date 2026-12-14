@@ -49,6 +49,10 @@ internal sealed class AntigravityCliLlmClient(IAntigravityCliRunner runner, ILlm
     public LlmProviderCapabilities GetCapabilities(LlmConnection connection, string? modelId = null)
         => ResolveCapabilities(connection, modelId);
 
+    /// <summary>The Antigravity CLI chat client applies no connection request setting to a turn.</summary>
+    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId) =>
+        [.. LlmRequestSettingNames.Required.Select(name => new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent))];
+
     internal static LlmProviderCapabilities ResolveCapabilities(LlmConnection connection, string? modelId)
     {
         ValidateConnection(connection);

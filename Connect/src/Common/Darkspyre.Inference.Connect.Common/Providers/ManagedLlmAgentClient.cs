@@ -12,6 +12,10 @@ internal sealed class ManagedLlmAgentClient<TClient>(TClient client, LlmProvider
 {
     public LlmTransport Transport => client.Transport;
 
+    /// <summary>Delegates to the chat client's own description.</summary>
+    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId) =>
+        client.DescribeRequestSettings(connection, modelId);
+
     public async Task<ILlmAgentSession> StartSessionAsync(
         string connectionId, LlmConnection connection, LlmAgentSessionOptions options, CancellationToken cancellationToken = default)
     {

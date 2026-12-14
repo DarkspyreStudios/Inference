@@ -32,6 +32,28 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
     /// <summary>Whether the payload carries a reasoning object for a model with these capabilities. Default true.</summary>
     protected virtual bool SendsReasoning(LlmProviderCapabilities capabilities) => true;
 
+    /// <summary>Reports reasoning-effort and service-tier after the seven required names, each only where this payload
+    /// may actually send it for the model.</summary>
+    public override IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
+    {
+        List<LlmRequestSetting> settings = [.. base.DescribeRequestSettings(connection, modelId)];
+        LlmProviderCapabilities capabilities = GetCapabilities(connection, modelId);
+        if (SendsReasoning(capabilities)
+            && capabilities.ReasoningLevels.Any(static level => level > LlmReasoningLevel.None))
+        {
+            settings.Add(new(LlmRequestSettingNames.ReasoningEffort, null,
+                LlmRequestSettingSource.VariesWithRequest, "reasoning level"));
+        }
+
+        if (capabilities.ServiceTiers.Count > 0)
+        {
+            settings.Add(new(LlmRequestSettingNames.ServiceTier, null,
+                LlmRequestSettingSource.VariesWithRequest, "service tier"));
+        }
+
+        return settings;
+    }
+
     /// <summary>The terminal status a stream event's type gives when the response carries none. Default null.</summary>
     protected virtual string? TerminalStatusFromEvent(JsonElement eventRoot) => null;
 

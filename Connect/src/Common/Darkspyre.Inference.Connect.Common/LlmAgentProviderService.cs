@@ -106,6 +106,33 @@ public sealed class LlmAgentProviderService : IDisposable, IAsyncDisposable
         return await OwnAsync(session, cancellationToken);
     }
 
+    /// <summary>Describes the request settings of the agent client that runs <paramref name="connectionId"/>'s turns,
+    /// for each named model.</summary>
+    /// <param name="connectionId">The connection whose agent client describes the settings.</param>
+    /// <param name="modelIds">The models to describe.</param>
+    /// <param name="cancellationToken">Stops the wait; the description performs no provider work.</param>
+    /// <returns>One settings list per named model, in the order given.</returns>
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<LlmRequestSetting>>> DescribeRequestSettingsAsync(
+        string connectionId, IReadOnlyList<string> modelIds, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionId);
+        ArgumentNullException.ThrowIfNull(modelIds);
+        LlmConnection connection = await LlmConnectionResolver.ResolveAsync(
+            Connections,
+            connectionId,
+            cancellationToken);
+        connection = _catalogs.AttachPublishedCatalog(connectionId, connection);
+        ILlmAgentClient client = ClientFor(connection.Transport);
+        Dictionary<string, IReadOnlyList<LlmRequestSetting>> described = new();
+        foreach (string modelId in modelIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            described[modelId] = client.DescribeRequestSettings(connection, modelId);
+        }
+
+        return described;
+    }
+
     /// <summary>Reopens a conversation by its thread ID through the transport's resume client.</summary>
     /// <gotcha>A transport whose client does not resume refuses with
     /// <c>{transport} agent sessions cannot resume a provider thread.</c>; that conversation continues by

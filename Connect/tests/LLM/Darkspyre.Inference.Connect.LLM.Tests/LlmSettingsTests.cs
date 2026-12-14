@@ -316,6 +316,7 @@ public sealed class LlmSettingsTests
 
     private sealed class Client(LlmProviderDefinition definition) : ILlmClient, IExternalLlmAuthenticationProbe
     {
+        public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId) => [];
         public ExternalAuthenticationState State { get; set; } = ExternalAuthenticationState.SignedIn;
         public Task<ExternalAuthenticationState> CheckAuthenticationAsync(LlmConnection connection, CancellationToken cancellationToken = default) =>
             Task.FromResult(State);

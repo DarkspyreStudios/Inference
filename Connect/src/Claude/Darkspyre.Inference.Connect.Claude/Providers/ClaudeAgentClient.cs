@@ -32,6 +32,11 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         CancellationToken cancellationToken = default) =>
         OpenConversationAsync(connectionId, connection, options, resumeThreadId: null, cancellationToken);
 
+    /// <summary>The Claude CLI agent passes the session's reasoning effort to the CLI; it sends no other request setting.</summary>
+    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId) =>
+        [.. LlmRequestSettingNames.Required.Select(name => new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent)),
+         new(LlmRequestSettingNames.ReasoningEffort, null, LlmRequestSettingSource.VariesWithRequest, "reasoning level")];
+
     /// <summary>
     /// Continues the conversation <paramref name="threadId"/> names. When the CLI saved that session for the working
     /// folder, the first CLI session opens with <c>--resume</c>; otherwise it opens under the same id from

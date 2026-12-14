@@ -14,6 +14,11 @@ internal sealed class AntigravityAgentClient(IAntigravityCliSessionProcessFactor
 {
     public LlmTransport Transport => LlmTransport.GoogleAntigravityCli;
 
+    /// <summary>The Antigravity CLI agent passes the session's reasoning effort to the CLI; it sends no other request setting.</summary>
+    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId) =>
+        [.. LlmRequestSettingNames.Required.Select(name => new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent)),
+         new(LlmRequestSettingNames.ReasoningEffort, null, LlmRequestSettingSource.VariesWithRequest, "reasoning level")];
+
     public async Task<ILlmAgentSession> StartSessionAsync(
         string connectionId,
         LlmConnection connection,

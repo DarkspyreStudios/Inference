@@ -1,5 +1,6 @@
 using Darkspyre.Inference.Common;
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -35,6 +36,42 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
         new(error => LlmContextOverflow.Anthropic(error.Type, error.Message));
 
     public override LlmProviderDefinition ProviderDefinition => AnthropicDefinition.Value;
+
+    /// <summary>Reports the settings the payload builds for the model's thinking mode, branching as
+    /// <see cref="AnthropicModelProfiles.Fields"/> does: a budget raises max_tokens, an effort level adds an effort, and a
+    /// model with no thinking mode sends no reasoning field.</summary>
+    public override IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
+    {
+        List<LlmRequestSetting> settings = [.. base.DescribeRequestSettings(connection, modelId)];
+        AnthropicModelProfile profile = AnthropicModelProfiles.Resolve(
+            ReasoningModelId(modelId),
+            ILlmCatalogCapabilities.EntryFor(connection, modelId));
+        int budgetIndex = settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.ThinkingBudget);
+        int maxOutputIndex = settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.MaxOutputTokens);
+        switch (profile.Thinking)
+        {
+            case AnthropicThinkingMode.Budget:
+                settings[budgetIndex] = new(LlmRequestSettingNames.ThinkingBudget, null,
+                    LlmRequestSettingSource.VariesWithRequest, "reasoning level");
+                settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens, null,
+                    LlmRequestSettingSource.VariesWithRequest, "reasoning level");
+                break;
+            case AnthropicThinkingMode.Adaptive:
+            case AnthropicThinkingMode.EffortOnly:
+            case AnthropicThinkingMode.Unknown:
+                settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens,
+                    DefaultMaxOutputTokens.ToString(CultureInfo.InvariantCulture), LlmRequestSettingSource.ClientDefault);
+                settings.Add(new(LlmRequestSettingNames.ReasoningEffort, null,
+                    LlmRequestSettingSource.VariesWithRequest, "reasoning level"));
+                break;
+            case AnthropicThinkingMode.None:
+                settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens,
+                    DefaultMaxOutputTokens.ToString(CultureInfo.InvariantCulture), LlmRequestSettingSource.ClientDefault);
+                break;
+        }
+
+        return settings;
+    }
 
     protected override LlmProviderCapabilities DefaultCapabilities { get; } = new()
     {
