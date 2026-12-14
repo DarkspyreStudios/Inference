@@ -129,6 +129,8 @@ Antigravity puts nonempty turn `Instructions` before the turn input the same way
 `[Image: {url}]`, and appends the attachment notice for every attachment, because the CLI takes text only. A turn with
 empty `Input` and nothing to introduce completes at once as `Completed` without writing to the CLI.
 
+**Request-setting descriptions.** `ILlmClient` and `ILlmAgentClient` each describe the request settings the client applies to a model's turn when the turn sets no sampling or output cap. `LlmAgentProviderService.DescribeRequestSettingsAsync` resolves the connection, attaches only the catalog it has already published, and asks the client that runs that connection's turn. It calls no provider. Every description lists the seven required names from `LlmRequestSettingNames.Required` first, each with the applied value and its `LlmRequestSettingSource`. A setting the client does not send reports `NotSent`; one that follows the turn's own choice reports `VariesWithRequest`.
+
 **Values the model cannot use.** Every request passes one normalizer before its client runs, and a managed
 session normalizes each request it builds, so its measure sees what is sent. A dropped setting is not reported.
 

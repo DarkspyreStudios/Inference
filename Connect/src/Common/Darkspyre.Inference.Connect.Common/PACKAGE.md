@@ -66,6 +66,10 @@ connection configuration or model input. `LlmConnection.ModelOwner` is ignored b
 `ReleaseModelAsync` releases only that caller's hold; it does not unload, unpin or release another caller.
 Unsupported endpoints receive no claim and refuse reservation operations.
 
+## Request settings
+
+`LlmAgentProviderService.DescribeRequestSettingsAsync` returns the request settings the agent client applies to each named model's turn, such as temperature, top-p, output cap and reasoning effort. Each setting carries the applied value and where it comes from. The read follows the connection and the client's own rules and performs no provider call, so a host shows what the application applies without capturing a request. A setting the client does not send reports `NotSent`.
+
 ## Settings
 
 `LlmProviderService.SetupDefinitions` lists the discovered providers with their names, icons and setup steps.
