@@ -32,10 +32,32 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         CancellationToken cancellationToken = default) =>
         OpenConversationAsync(connectionId, connection, options, resumeThreadId: null, cancellationToken);
 
-    /// <summary>The Claude CLI agent passes the session's reasoning effort to the CLI; it sends no other request setting.</summary>
-    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId) =>
-        [.. LlmRequestSettingNames.Required.Select(name => new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent)),
-         new(LlmRequestSettingNames.ReasoningEffort, null, LlmRequestSettingSource.VariesWithRequest, "reasoning level")];
+    /// <summary>The Claude CLI agent passes the session's reasoning effort to the CLI when its model reports effort
+    /// support, and sends reasoning summaries on every turn; it sends no other request setting.</summary>
+    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
+    {
+        List<LlmRequestSetting> settings = [.. LlmRequestSettingNames.Required.Select(name => new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent))];
+        LlmProviderCapabilities capabilities = ClaudeCliLlmClient.ResolveCapabilities(connection, modelId);
+        if (ClaudeCliLlmClient.MapReasoning(connection, modelId, LlmReasoningLevel.Medium) is not null)
+        {
+            settings.Add(new(LlmRequestSettingNames.ReasoningEffort, null,
+                LlmRequestSettingSource.VariesWithRequest, "reasoning level"));
+        }
+
+        LlmRequestSettingSource summariesSource = LlmRequestSettingSource.ClientDefault;
+        if (connection.ModelCapabilityOverrides.TryGetValue(modelId, out var modelOverrides) && modelOverrides.SupportsReasoningText is not null)
+        {
+            summariesSource = LlmRequestSettingSource.Model;
+        }
+        else if (connection.CapabilityOverrides is { } connectionOverrides && connectionOverrides.SupportsReasoningText is not null)
+        {
+            summariesSource = LlmRequestSettingSource.Connection;
+        }
+
+        settings.Add(new(LlmRequestSettingNames.ReasoningSummaries,
+            capabilities.SupportsReasoningText != InferenceSupport.Unsupported ? "on" : "off", summariesSource));
+        return settings;
+    }
 
     /// <summary>
     /// Continues the conversation <paramref name="threadId"/> names. When the CLI saved that session for the working

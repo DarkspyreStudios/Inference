@@ -66,6 +66,9 @@ public static class LlmRequestSettingNames
     /// <summary>Output limit field name.</summary>
     public const string OutputLimitField = "output-limit-field";
 
+    /// <summary>Whether the client sends reasoning summaries.</summary>
+    public const string ReasoningSummaries = "reasoning-summaries";
+
     /// <summary>The seven settings every description lists, in this order (DSA-1467 comment 20747).</summary>
     public static readonly IReadOnlyList<string> Required =
         [ThinkingBudget, Temperature, TopP, TopK, PresencePenalty, FrequencyPenalty, MaxOutputTokens];

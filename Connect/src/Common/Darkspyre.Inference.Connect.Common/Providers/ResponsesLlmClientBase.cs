@@ -32,17 +32,27 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
     /// <summary>Whether the payload carries a reasoning object for a model with these capabilities. Default true.</summary>
     protected virtual bool SendsReasoning(LlmProviderCapabilities capabilities) => true;
 
-    /// <summary>Reports reasoning-effort and service-tier after the seven required names, each only where this payload
-    /// may actually send it for the model.</summary>
+    /// <summary>Reports reasoning-effort, reasoning-summaries and service-tier after the seven required names, each only
+    /// where this payload may actually send it for the model.</summary>
     public override IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
     {
         List<LlmRequestSetting> settings = [.. base.DescribeRequestSettings(connection, modelId)];
         LlmProviderCapabilities capabilities = GetCapabilities(connection, modelId);
-        if (SendsReasoning(capabilities)
-            && capabilities.ReasoningLevels.Any(static level => level > LlmReasoningLevel.None))
+        bool offersReasoning = SendsReasoning(capabilities)
+            && capabilities.ReasoningLevels.Any(static level => level > LlmReasoningLevel.None);
+        if (offersReasoning)
         {
             settings.Add(new(LlmRequestSettingNames.ReasoningEffort, null,
                 LlmRequestSettingSource.VariesWithRequest, "reasoning level"));
+        }
+
+        if (offersReasoning && capabilities.SupportsReasoningText != InferenceSupport.Unsupported)
+        {
+            settings.Add(new(LlmRequestSettingNames.ReasoningSummaries, "auto",
+                LlmRequestSettingSource.VariesWithRequest,
+                ReasonsByDefault(connection, modelId)
+                    ? "sent unless the reasoning level is none"
+                    : "sent only when the session picks a level other than none"));
         }
 
         if (capabilities.ServiceTiers.Count > 0)

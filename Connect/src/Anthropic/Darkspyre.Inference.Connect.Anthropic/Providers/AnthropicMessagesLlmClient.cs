@@ -37,37 +37,55 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
 
     public override LlmProviderDefinition ProviderDefinition => AnthropicDefinition.Value;
 
-    /// <summary>Reports the settings the payload builds for the model's thinking mode, branching as
-    /// <see cref="AnthropicModelProfiles.Fields"/> does: a budget raises max_tokens, an effort level adds an effort, and a
-    /// model with no thinking mode sends no reasoning field.</summary>
+    /// <summary>Reports the settings the payload builds for the model's turns, deciding each from what
+    /// <see cref="AnthropicModelProfiles.Fields"/> actually returns for the effective profile at each offered reasoning
+    /// level and at no level: a budget raises max_tokens, an effort level adds an effort, and a profile whose levels all
+    /// map to none sends no budget and keeps the output cap at the client default.</summary>
     public override IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
     {
         List<LlmRequestSetting> settings = [.. base.DescribeRequestSettings(connection, modelId)];
         AnthropicModelProfile profile = AnthropicModelProfiles.Resolve(
             ReasoningModelId(modelId),
-            ILlmCatalogCapabilities.EntryFor(connection, modelId));
-        int budgetIndex = settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.ThinkingBudget);
-        int maxOutputIndex = settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.MaxOutputTokens);
-        switch (profile.Thinking)
+            ILlmCatalogCapabilities.EntryFor(connection, modelId))
+            with { ReasoningLevels = GetCapabilities(connection, modelId).ReasoningLevels };
+        bool requestReasoningText = GetCapabilities(connection, modelId).SupportsReasoningText != InferenceSupport.Unsupported;
+        bool budgetEmitted = false;
+        bool effortEmitted = false;
+        bool summariesEmitted = false;
+        List<LlmReasoningLevel?> offered = profile.ReasoningLevels.Select(level => (LlmReasoningLevel?)level).ToList();
+        offered.Add(null);
+        foreach (LlmReasoningLevel? level in offered)
         {
-            case AnthropicThinkingMode.Budget:
-                settings[budgetIndex] = new(LlmRequestSettingNames.ThinkingBudget, null,
-                    LlmRequestSettingSource.VariesWithRequest, "reasoning level");
-                settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens, null,
-                    LlmRequestSettingSource.VariesWithRequest, "reasoning level");
-                break;
-            case AnthropicThinkingMode.Adaptive:
-            case AnthropicThinkingMode.EffortOnly:
-            case AnthropicThinkingMode.Unknown:
-                settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens,
-                    DefaultMaxOutputTokens.ToString(CultureInfo.InvariantCulture), LlmRequestSettingSource.ClientDefault);
-                settings.Add(new(LlmRequestSettingNames.ReasoningEffort, null,
-                    LlmRequestSettingSource.VariesWithRequest, "reasoning level"));
-                break;
-            case AnthropicThinkingMode.None:
-                settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens,
-                    DefaultMaxOutputTokens.ToString(CultureInfo.InvariantCulture), LlmRequestSettingSource.ClientDefault);
-                break;
+            AnthropicReasoningFields fields = AnthropicModelProfiles.Fields(profile, level, DefaultMaxOutputTokens, requestReasoningText);
+            budgetEmitted |= fields.MaxTokens is not null;
+            effortEmitted |= fields.OutputConfig is not null;
+            summariesEmitted |= fields.Thinking is { } thinking && (string?)thinking["display"] == "summarized";
+        }
+
+        int maxOutputIndex = settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.MaxOutputTokens);
+        if (budgetEmitted)
+        {
+            settings[settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.ThinkingBudget)] =
+                new(LlmRequestSettingNames.ThinkingBudget, null, LlmRequestSettingSource.VariesWithRequest, "reasoning level");
+            settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens, null,
+                LlmRequestSettingSource.VariesWithRequest, "reasoning level");
+        }
+        else
+        {
+            settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens,
+                DefaultMaxOutputTokens.ToString(CultureInfo.InvariantCulture), LlmRequestSettingSource.ClientDefault);
+        }
+
+        if (effortEmitted)
+        {
+            settings.Add(new(LlmRequestSettingNames.ReasoningEffort, null,
+                LlmRequestSettingSource.VariesWithRequest, "reasoning level"));
+        }
+
+        if (summariesEmitted)
+        {
+            settings.Add(new(LlmRequestSettingNames.ReasoningSummaries, "summarized",
+                LlmRequestSettingSource.VariesWithRequest, "sent when adaptive thinking is sent"));
         }
 
         return settings;
