@@ -143,13 +143,17 @@ reasoning levels as checkboxes with "Use the model's levels". A row whose `Switc
 controls, so its panel shows only the number cells; a null `ReasoningLevels` still means the catalog's levels. Every edit applies to the draft as it is made, through
 `SetValue`, `SetSwitch` or `SetReasoningLevels`, and the result goes to the editor like a dropdown's, so the unsaved-change
 state follows it. A number applies on each change when it parses; an empty box keeps no value. A value the field refuses,
-or text that is no number, shows its message under the box and stays in the table, not in the sheet: the table keeps the
-text per model and cell, restores it with its message when the sheet opens again, and reports every such cell as pending
-input on the models field's one entry in the editor's input state, with each cell's own issue. Save stays unavailable
-while any cell is held, the row's Advanced button is marked, and a correct edit or an emptied box removes only that cell's
-text. The input state also covers the fields of the edit form, not only the steps'. Unticking "Use the model's levels" stores an empty set, so the model offers no
-level until one is ticked. The panel redraws from each table redraw, and its controls become unavailable while the table
-is, or when the row has left the table.
+or text that is no number, shows its message and stays in the table, not in the sheet. The same holds for a refused
+context-limit or thinking-cap dropdown, support switch or level set: the table keeps the attempted choice per model and
+cell, shows it again with its message when the sheet opens again, and reports every held cell as pending input on the
+models field's one entry in the editor's input state, with each cell's own issue. Save stays unavailable while any cell
+is held, and the row's Advanced button is marked. Only an accepted edit of a cell removes it: a valid value, the stored
+choice or another valid one, or an emptied box; every other held cell stays. A model that leaves the field while it holds
+a cell stays as an unlisted row, from its last values, so its sheet can reopen with the retained choices and messages. The
+row goes once no cell is held and its sheet is closed, or when the field lists the model again. The input state also
+covers the fields of the edit form, not only the steps'. Unticking "Use the model's levels" stores an empty set, so the
+model offers no level until one is ticked. The panel redraws from each table redraw, and its controls become unavailable
+while the table is, or when the table shows no row for the model.
 
 The form layout adds four members to the editor:
 
