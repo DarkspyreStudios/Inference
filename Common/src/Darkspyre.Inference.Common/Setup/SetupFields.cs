@@ -337,7 +337,7 @@ public sealed record SetupModelListing(SetupModelListingState State, string? Mes
 /// <param name="ContextLimit">The row's context-limit choice.</param>
 /// <param name="ThinkingCap">The row's thinking-cap choice.</param>
 /// <param name="Values">The six kept request values (temperature, top-p, top-k, the two penalties and maximum output tokens), each null when unset. The context length and thinking cap are read from their choices.</param>
-/// <param name="Switches">The row's support switches by switch name, each Default when unset.</param>
+/// <param name="Switches">The row's support switches by switch name, each Default when unset; empty when the model offers no capability controls.</param>
 /// <param name="ReasoningLevels">The kebab-case names of the levels the model offers in place of the catalog's, or null when the catalog's levels apply.</param>
 public sealed record SetupModelRow(string ModelId, string DisplayName, bool Listed, bool IsDefault,
     SetupLimitChoice ContextLimit, SetupLimitChoice ThinkingCap,
@@ -388,7 +388,7 @@ public sealed record SetupLimitChoice(long? Value, string DefaultLabel, IReadOnl
 /// <param name="Label">The label shown to the user.</param>
 public sealed record SetupLimitOption(long Value, string Label);
 
-/// <summary>A connection's models as one table. Each row's controls are chosen, never typed.</summary>
+/// <summary>A connection's models as one table of choices and request values.</summary>
 /// <param name="description">Identity and presentation state of the field.</param>
 /// <param name="listing">The state of the model list the table shows.</param>
 /// <param name="rows">The rows in display order.</param>

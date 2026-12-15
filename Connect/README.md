@@ -5824,7 +5824,8 @@ Generation and embeddings reject nonempty connection or request `ProviderOptions
 request defaults (`Temperature`, `TopP`, `TopK`, `PresencePenalty`, `FrequencyPenalty`, `MaxOutputTokens`) is not a
 capability override and is accepted. SelfHost passes typed Common inputs to the engine. An engine owns its
 capabilities; connection overrides do not change them. SelfHost reports a kept default as `Model` in its request-setting
-description unless the engine's capabilities make the normalizer drop it.
+description unless the engine's capabilities make the normalizer drop it. Its model table offers request defaults, not
+capability switches or reasoning-level overrides.
 
 Conversations open through `LlmAgentProviderService` and use the same `ManagedLlmAgentClient<TClient>`
 opening, request normalization, context accounting and tool loop as Codex and the OpenAI API.

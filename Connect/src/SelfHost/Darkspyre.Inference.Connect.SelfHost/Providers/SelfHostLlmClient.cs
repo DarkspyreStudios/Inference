@@ -168,8 +168,7 @@ internal sealed class SelfHostLlmClient(ILlmSelfHost host) : ILlmClient, ILlmCon
         return null;
     }
 
-    /// <summary>True when a model's entry overrides anything but the six per-model request defaults: the entry equals an
-    /// empty record once those six are cleared.</summary>
+    /// <summary>True when a model's entry differs from an empty record after its six request defaults are cleared.</summary>
     private static bool HasCapabilityOverride(LlmCapabilityOverrides entry) =>
         entry with
         {

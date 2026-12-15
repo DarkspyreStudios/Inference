@@ -530,7 +530,8 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             (modelId, name, value) => value is { } number && RefuseModelValue(name, number) is { } refusal
                 ? RefuseModelEdit("model-value-invalid", refusal)
                 : Edit(() => SetModelOverride(modelId, current => WithModelValue(current, name, value))),
-            (modelId, switchName, support) => ModelSwitches.FirstOrDefault(item => item.Name == switchName) is { } modelSwitch
+            (modelId, switchName, support) => UsesEngine ? RefuseModelEdit("self-host-capabilities", "A SelfHost engine owns its capabilities.")
+                : ModelSwitches.FirstOrDefault(item => item.Name == switchName) is { } modelSwitch
                 ? Edit(() => SetModelOverride(modelId, current => modelSwitch.Set(current, support switch
                 {
                     SetupSupport.Supported => InferenceSupport.Supported,
@@ -581,6 +582,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     /// list stores an empty set, and each name is a level's kebab-case name.</summary>
     private SetupEditResult SetModelReasoningLevels(string modelId, IReadOnlyList<string>? names)
     {
+        if (UsesEngine) return RefuseModelEdit("self-host-capabilities", "A SelfHost engine owns its capabilities.");
         HashSet<LlmReasoningLevel>? levels = null;
         if (names is not null)
         {
@@ -635,7 +637,8 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             LimitChoice(overrides?.ThinkingTokenBudget, "No cap",
                 LimitOptions(256, Math.Min(model.MaxOutputTokens ?? 65536,
                     overrides?.MaxContextTokens is { } context ? context : long.MaxValue))),
-            ModelValues(overrides), ModelSwitchStates(overrides), ModelReasoningLevels(overrides));
+            ModelValues(overrides), UsesEngine ? new Dictionary<string, SetupSupport>() : ModelSwitchStates(overrides),
+            UsesEngine ? null : ModelReasoningLevels(overrides));
     }
 
     /// <summary>A row for a model the list lacks, kept because it has a saved value or is the connection's model.</summary>
@@ -646,7 +649,8 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             LimitChoice(overrides?.MaxContextTokens, "Default", LimitOptions(4096, 1048576)),
             LimitChoice(overrides?.ThinkingTokenBudget, "No cap",
                 LimitOptions(256, Math.Min(65536, overrides?.MaxContextTokens ?? long.MaxValue))),
-            ModelValues(overrides), ModelSwitchStates(overrides), ModelReasoningLevels(overrides));
+            ModelValues(overrides), UsesEngine ? new Dictionary<string, SetupSupport>() : ModelSwitchStates(overrides),
+            UsesEngine ? null : ModelReasoningLevels(overrides));
     }
 
     /// <summary>A row's dropdown: the saved value selects a matching option; a saved value among none is added as one
