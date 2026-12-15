@@ -39,9 +39,22 @@ internal sealed class SelfHostLlmClient(ILlmSelfHost host) : ILlmClient, ILlmCon
             : ToConnect(engine);
     }
 
-    /// <summary>Self-host forwards the turn to the in-process engine and applies no request setting of its own.</summary>
-    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId) =>
-        [.. LlmRequestSettingNames.Required.Select(name => new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent))];
+    /// <summary>Self-host applies no request setting of its own except a model's kept request defaults, which the service
+    /// fills into a turn that sets none and this client forwards to the engine. A kept value is reported as the
+    /// normalizer leaves it for the engine's capabilities: Model when every reachable request carries it, and not sent
+    /// when the engine reports the setting unsupported.</summary>
+    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
+    {
+        LlmProviderCapabilities capabilities = GetCapabilities(connection, modelId);
+        return
+        [
+            .. LlmRequestSettingNames.Required.Select(name =>
+                name != LlmRequestSettingNames.ThinkingBudget
+                    ? LlmModelValueDescriptions.Describe(connection, modelId, name, capabilities)
+                        ?? new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent)
+                    : new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent))
+        ];
+    }
 
     public async Task<LlmModelListing> ListModelsAsync(LlmConnection connection, CancellationToken cancellationToken = default)
     {
@@ -150,10 +163,18 @@ internal sealed class SelfHostLlmClient(ILlmSelfHost host) : ILlmClient, ILlmCon
         { return ("self-host-provider-options", "A SelfHost engine accepts no provider request options. Remove ProviderOptions from the connection and request."); }
         if (connection.AdditionalHeaders.Count > 0)
         { return ("self-host-headers", "A SelfHost engine accepts no HTTP headers. Remove AdditionalHeaders from the connection."); }
-        if (connection.CapabilityOverrides is not null || connection.ModelCapabilityOverrides.Count > 0)
-        { return ("self-host-capability-overrides", "A SelfHost engine owns its capabilities. Remove connection and model capability overrides."); }
+        if (connection.CapabilityOverrides is not null || connection.ModelCapabilityOverrides.Values.Any(HasCapabilityOverride))
+        { return ("self-host-capability-overrides", "A SelfHost engine owns its capabilities. Remove connection and model capability overrides; per-model request defaults are allowed."); }
         return null;
     }
+
+    /// <summary>True when a model's entry overrides anything but the six per-model request defaults: the entry equals an
+    /// empty record once those six are cleared.</summary>
+    private static bool HasCapabilityOverride(LlmCapabilityOverrides entry) =>
+        entry with
+        {
+            Temperature = null, TopP = null, TopK = null, PresencePenalty = null, FrequencyPenalty = null, MaxOutputTokens = null
+        } != new LlmCapabilityOverrides();
 
     private static CommonLlm.LlmInferenceRequest ToCommon(LlmChatRequest request) => new()
     {

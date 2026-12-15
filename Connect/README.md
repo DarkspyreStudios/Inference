@@ -129,7 +129,7 @@ Antigravity puts nonempty turn `Instructions` before the turn input the same way
 `[Image: {url}]`, and appends the attachment notice for every attachment, because the CLI takes text only. A turn with
 empty `Input` and nothing to introduce completes at once as `Completed` without writing to the CLI.
 
-**Request-setting descriptions.** `ILlmClient` and `ILlmAgentClient` each describe the request settings the client applies to a model's turn when the turn sets no sampling or output cap. `LlmAgentProviderService.DescribeRequestSettingsAsync` resolves the connection, attaches only the catalog it has already published, and asks the client that runs that connection's turn. It calls no provider. Every description lists the seven required names from `LlmRequestSettingNames.Required` first, each with the applied value and its `LlmRequestSettingSource`. A setting the client does not send reports `NotSent`; one that follows the turn's own choice reports `VariesWithRequest`.
+**Request-setting descriptions.** `ILlmClient` and `ILlmAgentClient` each describe the request settings the client applies to a model's turn when the turn sets no sampling or output cap. `LlmAgentProviderService.DescribeRequestSettingsAsync` resolves the connection, attaches only the catalog it has already published, and asks the client that runs that connection's turn. It calls no provider. Every description lists the seven required names from `LlmRequestSettingNames.Required` first, each with the applied value and its `LlmRequestSettingSource`. A setting the client does not send reports `NotSent`; one that follows the turn's own choice reports `VariesWithRequest`. A model's kept value (`Temperature`, `TopP`, `TopK`, `PresencePenalty`, `FrequencyPenalty`, `MaxOutputTokens` of its `ModelCapabilityOverrides` entry) is reported `Model` with its value only for a setting the client's payload writes, and only when the normalizer and the client's own sampling check keep it at every reasoning level a request can reach. When only some levels keep it, such as a model that accepts sampling only without reasoning, it reports `VariesWithRequest` with the value and a note naming those levels. The Responses clients write temperature, top_p and max_output_tokens; the Anthropic Messages client writes temperature, top_p and top_k, and a kept output cap replaces its default `max_tokens` while a reasoning level's thinking budget is still added to it. A setting a payload never writes, and every setting of the native Claude and Antigravity agents, stays `NotSent`.
 
 **Values the model cannot use.** Every request passes one normalizer before its client runs, and a managed
 session normalizes each request it builds, so its measure sees what is sent. A dropped setting is not reported.
@@ -374,8 +374,8 @@ leaves the provider's default in place. `LlmProviderCapabilities.AgentCounts` li
 is empty for a model that takes none. The request normalizer maps the requested count to the nearest offered count,
 the larger of two equally near ones. A model that offers none gets none, and the turn runs. No provider offers a count.
 
-**Per-model limits in the edit form.** Editing a saved connection shows its models as one table
-(`SetupModelTableField`): one row per listed model, then every model that has a saved limit, is the connection's
+**Per-model values in the edit form.** Editing a saved connection shows its models as one table
+(`SetupModelTableField`): one row per listed model, then every model that has a saved override, is the connection's
 model or is named by the host's `LlmSettings.KeptModelIds` and that the list lacks. The host's kept ids are read when
 the table is built and are not saved in the connection. A row's context-limit and thinking-cap dropdowns appear when the provider offers
 them. The context-limit dropdown lists powers of two from 4,096 up to the model's listed `MaxContextTokens`, then
@@ -385,7 +385,20 @@ two from 256 up to the model's listed `MaxOutputTokens`, or 65,536 when none is 
 context limit when one is set; its first entry is "No cap". A saved value that none of the options offers appears as
 one option labelled "N (saved)". Choosing a row's limit stores or clears that model's `MaxContextTokens` or
 `ThinkingTokenBudget` in `ModelCapabilityOverrides`; an entry left with no value is removed. The add steps carry no
-per-model groups; a new connection takes its per-model limits in Edit.
+per-model groups; a new connection takes its per-model values in Edit.
+
+Each row also carries the model's six kept request values (`Temperature`, `TopP`, `TopK`, `PresencePenalty`,
+`FrequencyPenalty` and `MaxOutputTokens` of `LlmCapabilityOverrides`, each null when unset), its 23 support switches
+and its reasoning levels, all stored in that model's `ModelCapabilityOverrides` entry. The table sets them through
+`SetValue(modelId, SetupModelValue, double?)`, which also sets the context length and thinking cap,
+`SetSwitch(modelId, switchName, SetupSupport)` and `SetReasoningLevels(modelId, levels)`. A refused edit returns an
+invalid result and changes nothing. `SetValue` accepts these ranges and clears the value when given null: temperature
+0 to 2; top_p above 0 and at most 1; top_k and maximum output tokens whole numbers of 1 or more; each penalty -2 to
+2; thinking cap a whole number of 256 or more; context length a whole number of 4,096 or more. A switch name is the
+`InferenceSupport?` member's name in kebab case with its `supports-` prefix, such as `supports-top-p`; `Default`
+clears the override, and a row reports a stored `Unknown` as `Default`. Reasoning levels are the `LlmReasoningLevel`
+names in kebab case, such as `extra-high`, where `none` is the level `None`: null clears the override so the catalog's
+levels apply, an empty list stores an empty set so the model offers no level, and an unknown name is refused.
 
 **Images out.** An `LlmImageGenerationTool` in `HostedTools` lets Codex and the OpenAI API generate images, and the session
 commits each finished image through `CallerServices.Resources` and reports it as an `LlmAgentImageOutputEvent`.
@@ -5807,8 +5820,11 @@ Connect keeps the connection's catalog in its shared model cache. A provider lis
 selected engine's catalog, so explicit Connect refresh also replaces any list the engine keeps.
 
 Generation and embeddings reject nonempty connection or request `ProviderOptions`, connection
-`AdditionalHeaders`, and connection or model capability overrides. SelfHost passes typed Common
-inputs to the engine. An engine owns its capabilities; connection overrides do not change them.
+`AdditionalHeaders`, and connection or model capability overrides. A model entry that holds only the six per-model
+request defaults (`Temperature`, `TopP`, `TopK`, `PresencePenalty`, `FrequencyPenalty`, `MaxOutputTokens`) is not a
+capability override and is accepted. SelfHost passes typed Common inputs to the engine. An engine owns its
+capabilities; connection overrides do not change them. SelfHost reports a kept default as `Model` in its request-setting
+description unless the engine's capabilities make the normalizer drop it.
 
 Conversations open through `LlmAgentProviderService` and use the same `ManagedLlmAgentClient<TClient>`
 opening, request normalization, context accounting and tool loop as Codex and the OpenAI API.

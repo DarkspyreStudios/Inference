@@ -124,5 +124,6 @@ public sealed class StepActionTests
         public ValueTask OpenBrowserAsync(Uri uri, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
         public Task RevealFolderAsync(string folder, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task CopyToClipboardAsync(global::Avalonia.Visual source, string text) => Task.CompletedTask;
+        public Task ShowSheetAsync(global::Avalonia.Visual source, string title, global::Avalonia.Controls.Control content, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

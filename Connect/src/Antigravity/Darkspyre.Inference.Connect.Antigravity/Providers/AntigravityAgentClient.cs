@@ -23,6 +23,7 @@ internal sealed class AntigravityAgentClient(IAntigravityCliSessionProcessFactor
         string connectionId,
         LlmConnection connection,
         LlmAgentSessionOptions options,
+        LiveConnection live,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -34,7 +35,7 @@ internal sealed class AntigravityAgentClient(IAntigravityCliSessionProcessFactor
         LlmAgentNativeRuntimeOptions runtime = ValidateRuntime(options.Runtime);
         LlmAgentContext history = options.Context is null ? new() : TextOnly(connection, options.ModelId, options.Context);
         return await OpenConversationAsync(connectionId, connection, options.ModelId, options.Instructions, options.ExecutionOptions,
-            options.CallerServices, new(options.Tools, options.ToolHandler), runtime, history, resumeConversationId: null,
+            options.CallerServices, new(options.Tools, options.ToolHandler), runtime, history, live, resumeConversationId: null,
             cancellationToken);
     }
 
@@ -46,6 +47,7 @@ internal sealed class AntigravityAgentClient(IAntigravityCliSessionProcessFactor
         string connectionId,
         LlmConnection connection,
         string threadId,
+        LiveConnection live,
         LlmAgentResumeOptions? options = null,
         CancellationToken cancellationToken = default)
     {
@@ -61,12 +63,12 @@ internal sealed class AntigravityAgentClient(IAntigravityCliSessionProcessFactor
         string modelId = options.ModelId ?? AntigravityDefinition.Value.DefaultModelId;
         LlmAgentContext history = options.Context is null ? new() : TextOnly(connection, modelId, options.Context);
         return await OpenConversationAsync(connectionId, connection, modelId, options.Instructions, options.ExecutionOptions,
-            options.CallerServices, new(options.Tools, options.ToolHandler), runtime, history, conversationId, cancellationToken);
+            options.CallerServices, new(options.Tools, options.ToolHandler), runtime, history, live, conversationId, cancellationToken);
     }
 
     private async Task<ILlmAgentSession> OpenConversationAsync(string connectionId, LlmConnection connection, string modelId,
         string? instructions, LlmAgentExecutionOptions? execution, LlmAgentCallerServices? callerServices, HostToolSet hostTools,
-        LlmAgentNativeRuntimeOptions runtime, LlmAgentContext history, string? resumeConversationId,
+        LlmAgentNativeRuntimeOptions runtime, LlmAgentContext history, LiveConnection live, string? resumeConversationId,
         CancellationToken cancellationToken)
     {
         string executable = AntigravityCliLlmClient.ResolveExecutable(connection.Endpoint);
@@ -81,7 +83,7 @@ internal sealed class AntigravityAgentClient(IAntigravityCliSessionProcessFactor
                 AntigravityHostTools? tools = await AntigravityHostTools.OpenAsync(connection, modelId, hostTools.Tools, hostTools.Handler,
                     callerServices?.Resources, runner, executable, workingDirectory, await dataFolder.ReadAsync(token), token);
                 return await AntigravityAgentSession.OpenAsync(processFactory, executable, workingDirectory, dataFolder,
-                    new AntigravityLaunch(modelId, null, null), conversationId, connection, tools, Introduction(instructions, text?.Text),
+                    new AntigravityLaunch(modelId, null, null), conversationId, connection, live, tools, Introduction(instructions, text?.Text),
                     text?.Notice, token);
             });
         try

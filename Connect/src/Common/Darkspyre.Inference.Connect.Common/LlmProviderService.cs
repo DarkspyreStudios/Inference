@@ -499,6 +499,7 @@ public sealed partial class LlmProviderService : ILlmTextTokenizer, IDisposable,
         HostedTools.Validate(request, client.GetCapabilities(connection, request.ModelId));
         ThrowIfOperationCanceled(cancellationToken);
         // The catalog is attached first: it can narrow what the model accepts, such as its reasoning levels.
+        request = LlmCapabilityOverrideLookup.WithModelDefaults(request, connection);
         request = LlmRequestNormalizer.Normalize(connection, request, client.GetCapabilities(connection, request.ModelId));
         IAsyncEnumerable<LlmStreamEvent> stream = client.StreamAsync(connection, request, cancellationToken);
         IAsyncEnumerator<LlmStreamEvent> enumerator = stream.GetAsyncEnumerator(cancellationToken);

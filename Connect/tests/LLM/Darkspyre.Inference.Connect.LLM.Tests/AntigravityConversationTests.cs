@@ -48,7 +48,7 @@ public sealed class AntigravityConversationTests : IDisposable
             Runtime = new() { WorkingDirectory = Environment.CurrentDirectory, Policy = new LlmAgentProviderRuntimePolicy() },
             Context = context,
             ExecutionOptions = capped ? new() { ContextPolicy = new() { MaxContextTokens = 20_000, ReservedOutputTokens = 1_000 } } : null
-        });
+        }, _ => Task.FromResult(Connection()));
     }
 
     /// <summary>A turn of about 20,000 tokens, above the trigger on its own, and a short later turn.</summary>

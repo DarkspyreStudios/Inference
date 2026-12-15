@@ -15,7 +15,8 @@ dotnet add package Darkspyre.Inference.UI.Settings.Avalonia --prerelease
 
 The package needs no registration. The host creates the settings manager with the owning Connect or Tensor factory,
 opens the settings with the manager's `OpenAsync`, and implements `IAvaloniaSettingsInteractionHost`, which adds the
-window's clipboard to the shared interaction host.
+window's clipboard and a layered sheet (`ShowSheetAsync`) to the shared interaction host. The models table's Advanced
+panel appears in that sheet.
 
 ## Example
 

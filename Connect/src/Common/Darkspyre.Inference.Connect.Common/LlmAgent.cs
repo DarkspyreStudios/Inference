@@ -625,6 +625,7 @@ internal interface ILlmAgentClient
         string connectionId,
         LlmConnection connection,
         LlmAgentSessionOptions options,
+        LiveConnection live,
         CancellationToken cancellationToken = default);
 
     /// <summary>The request settings this client applies to <paramref name="modelId"/>'s agent turns on this connection
@@ -645,6 +646,7 @@ internal interface ILlmAgentResumeClient : ILlmAgentClient
         string connectionId,
         LlmConnection connection,
         string threadId,
+        LiveConnection live,
         LlmAgentResumeOptions? options = null,
         CancellationToken cancellationToken = default);
 }

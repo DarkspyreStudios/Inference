@@ -73,7 +73,7 @@ public sealed class AntigravityCliLlmClientTests : IDisposable
                 Runtime = ProviderRuntime(),
                 Instructions = "Answer in French.",
                 Context = new() { Entries = [new("e1", "t0", new("user", "My name is Ada."))] }
-            });
+            }, _ => Task.FromResult(Connection()));
 
         await ReadAllAsync(session.RunTurnAsync(new() { Input = [new LlmAgentTextContent("Hello")] }));
         await ReadAllAsync(session.RunTurnAsync(new() { Input = [new LlmAgentTextContent("Again")] }));

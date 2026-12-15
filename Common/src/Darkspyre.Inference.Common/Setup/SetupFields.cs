@@ -336,8 +336,46 @@ public sealed record SetupModelListing(SetupModelListingState State, string? Mes
 /// <param name="IsDefault">True for the row whose identifier is the connection's model.</param>
 /// <param name="ContextLimit">The row's context-limit choice.</param>
 /// <param name="ThinkingCap">The row's thinking-cap choice.</param>
+/// <param name="Values">The six kept request values (temperature, top-p, top-k, the two penalties and maximum output tokens), each null when unset. The context length and thinking cap are read from their choices.</param>
+/// <param name="Switches">The row's support switches by switch name, each Default when unset.</param>
+/// <param name="ReasoningLevels">The kebab-case names of the levels the model offers in place of the catalog's, or null when the catalog's levels apply.</param>
 public sealed record SetupModelRow(string ModelId, string DisplayName, bool Listed, bool IsDefault,
-    SetupLimitChoice ContextLimit, SetupLimitChoice ThinkingCap);
+    SetupLimitChoice ContextLimit, SetupLimitChoice ThinkingCap,
+    IReadOnlyDictionary<SetupModelValue, double?> Values,
+    IReadOnlyDictionary<string, SetupSupport> Switches,
+    IReadOnlyList<string>? ReasoningLevels);
+
+/// <summary>A number a model's row keeps.</summary>
+public enum SetupModelValue
+{
+    /// <summary>The model's context length in tokens.</summary>
+    ContextLength,
+    /// <summary>The most tokens the model may think per request.</summary>
+    ThinkingCap,
+    /// <summary>The temperature a request carries when the caller sets none.</summary>
+    Temperature,
+    /// <summary>The top_p a request carries when the caller sets none.</summary>
+    TopP,
+    /// <summary>The top_k a request carries when the caller sets none.</summary>
+    TopK,
+    /// <summary>The presence penalty a request carries when the caller sets none.</summary>
+    PresencePenalty,
+    /// <summary>The frequency penalty a request carries when the caller sets none.</summary>
+    FrequencyPenalty,
+    /// <summary>The output token cap a request carries when the caller sets none.</summary>
+    MaxOutputTokens
+}
+
+/// <summary>A model's override of one support switch.</summary>
+public enum SetupSupport
+{
+    /// <summary>No override: the adapter's own value applies.</summary>
+    Default,
+    /// <summary>The model is treated as supporting the capability.</summary>
+    Supported,
+    /// <summary>The model is treated as not supporting the capability.</summary>
+    Unsupported
+}
 
 /// <summary>A row's dropdown: the selected value, the first entry's label and the options after it.</summary>
 /// <param name="Value">The selected value, or null when the first entry is selected.</param>
@@ -357,13 +395,16 @@ public sealed record SetupLimitOption(long Value, string Label);
 /// <param name="showsContextLimit">True when rows show a context-limit dropdown.</param>
 /// <param name="showsThinkingCap">True when rows show a thinking-cap dropdown.</param>
 /// <param name="setDefault">Makes one model the connection's model.</param>
-/// <param name="setContextLimit">Sets or clears one model's context limit; null selects the default.</param>
-/// <param name="setThinkingCap">Sets or clears one model's thinking cap; null selects no cap.</param>
+/// <param name="setValue">Sets or clears one number of one model; null clears it.</param>
+/// <param name="setSwitch">Sets or clears one support switch of one model, by switch name.</param>
+/// <param name="setReasoningLevels">Replaces one model's reasoning levels by kebab-case name; null selects the catalog's levels and an empty list offers none.</param>
 public sealed class SetupModelTableField(
     SetupFieldDescription description, SetupModelListing listing, IReadOnlyList<SetupModelRow> rows,
     bool showsContextLimit, bool showsThinkingCap,
-    Func<string, SetupEditResult> setDefault, Func<string, long?, SetupEditResult> setContextLimit,
-    Func<string, long?, SetupEditResult> setThinkingCap) : SetupField(description)
+    Func<string, SetupEditResult> setDefault,
+    Func<string, SetupModelValue, double?, SetupEditResult> setValue,
+    Func<string, string, SetupSupport, SetupEditResult> setSwitch,
+    Func<string, IReadOnlyList<string>?, SetupEditResult> setReasoningLevels) : SetupField(description)
 {
     /// <summary>The state of the model list the table shows.</summary>
     public SetupModelListing Listing { get; } = listing;
@@ -375,10 +416,12 @@ public sealed class SetupModelTableField(
     public bool ShowsThinkingCap { get; } = showsThinkingCap;
     /// <summary>Makes <paramref name="modelId"/> the connection's model, or returns an invalid result when the field is read-only, disabled or hidden.</summary>
     public SetupEditResult SetDefault(string modelId) => CanEdit ? setDefault(modelId) : Unavailable;
-    /// <summary>Sets or clears <paramref name="modelId"/>'s context limit, or returns an invalid result when the field is read-only, disabled or hidden.</summary>
-    public SetupEditResult SetContextLimit(string modelId, long? value) => CanEdit ? setContextLimit(modelId, value) : Unavailable;
-    /// <summary>Sets or clears <paramref name="modelId"/>'s thinking cap, or returns an invalid result when the field is read-only, disabled or hidden.</summary>
-    public SetupEditResult SetThinkingCap(string modelId, long? value) => CanEdit ? setThinkingCap(modelId, value) : Unavailable;
+    /// <summary>Sets or clears one number of <paramref name="modelId"/>, or returns an invalid result when the value is out of range or the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult SetValue(string modelId, SetupModelValue name, double? value) => CanEdit ? setValue(modelId, name, value) : Unavailable;
+    /// <summary>Sets or clears one support switch of <paramref name="modelId"/>, or returns an invalid result when the switch is unknown or the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult SetSwitch(string modelId, string switchName, SetupSupport value) => CanEdit ? setSwitch(modelId, switchName, value) : Unavailable;
+    /// <summary>Replaces the reasoning levels of <paramref name="modelId"/>, or returns an invalid result when a name is unknown or the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult SetReasoningLevels(string modelId, IReadOnlyList<string>? levels) => CanEdit ? setReasoningLevels(modelId, levels) : Unavailable;
     private bool CanEdit => !Description.IsReadOnly && Description.IsEnabled && Description.IsVisible;
     private SetupEditResult Unavailable => new(SetupEditState.Invalid,
         [new("field-unavailable", "This field cannot be edited.", Description.Id)]);

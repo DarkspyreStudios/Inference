@@ -51,7 +51,7 @@ public sealed class AnthropicMessagesTests
                 toolInput = call.Arguments.GetRawText();
                 return Task.FromResult(LlmToolOutput.FromText("fact a"));
             }
-        });
+        }, _ => Task.FromResult(connection));
 
         List<LlmAgentEvent> events = await Run(session);
 
