@@ -262,7 +262,8 @@ internal sealed class ModelTableView : UserControl
     private async Task SetLimitAsync(string modelId, bool context, long? value)
     {
         if (this.unavailable || this.released) return;
-        SetupEditResult result = this.field.SetValue(modelId, context ? SetupModelValue.ContextLength : SetupModelValue.ThinkingCap, value);
+        SetupEditResult result = this.field.SetValue(modelId,
+            context ? SetupModelValue.ContextLength : SetupModelValue.ThinkingCap, value);
         await this.apply(result);
     }
 

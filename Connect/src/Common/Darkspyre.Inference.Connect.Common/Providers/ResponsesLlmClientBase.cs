@@ -33,11 +33,22 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
     protected virtual bool SendsReasoning(LlmProviderCapabilities capabilities) => true;
 
     /// <summary>Reports reasoning-effort, reasoning-summaries and service-tier after the seven required names, each only
-    /// where this payload may actually send it for the model.</summary>
+    /// where this payload may actually send it for the model. The payload writes temperature, top_p and
+    /// max_output_tokens, so a kept value of those is reported as the normalization leaves it at each reasoning level;
+    /// it writes no top_k or penalty, so those stay not sent.</summary>
     public override IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
     {
         List<LlmRequestSetting> settings = [.. base.DescribeRequestSettings(connection, modelId)];
         LlmProviderCapabilities capabilities = GetCapabilities(connection, modelId);
+        string[] keptNames = [LlmRequestSettingNames.Temperature, LlmRequestSettingNames.TopP, LlmRequestSettingNames.MaxOutputTokens];
+        foreach (string name in keptNames)
+        {
+            if (LlmModelValueDescriptions.Describe(connection, modelId, name, capabilities) is { } kept)
+            {
+                settings[settings.FindIndex(setting => setting.Name == name)] = kept;
+            }
+        }
+
         bool offersReasoning = SendsReasoning(capabilities)
             && capabilities.ReasoningLevels.Any(static level => level > LlmReasoningLevel.None);
         if (offersReasoning)

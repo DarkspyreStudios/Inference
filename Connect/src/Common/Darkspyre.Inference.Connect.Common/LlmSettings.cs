@@ -473,7 +473,44 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             }));
     }
 
-    /// <summary>The models table of the edit form: one row per listed model, then every model that has a saved limit or
+    /// <summary>One support switch a model's row offers: its name and its member of the model's overrides.</summary>
+    private sealed record ModelSwitch(string Name, Func<LlmCapabilityOverrides, InferenceSupport?> Get,
+        Func<LlmCapabilityOverrides, InferenceSupport?, LlmCapabilityOverrides> Set);
+
+    private static readonly ModelSwitch[] ModelSwitches =
+    [
+        new("supports-streaming", o => o.SupportsStreaming, (o, v) => o with { SupportsStreaming = v }),
+        new("supports-streaming-usage", o => o.SupportsStreamingUsage, (o, v) => o with { SupportsStreamingUsage = v }),
+        new("supports-usage-deltas", o => o.SupportsUsageDeltas, (o, v) => o with { SupportsUsageDeltas = v }),
+        new("supports-reasoning-text", o => o.SupportsReasoningText, (o, v) => o with { SupportsReasoningText = v }),
+        new("supports-model-listing", o => o.SupportsModelListing, (o, v) => o with { SupportsModelListing = v }),
+        new("supports-account-usage", o => o.SupportsAccountUsage, (o, v) => o with { SupportsAccountUsage = v }),
+        new("supports-json-schema", o => o.SupportsJsonSchema, (o, v) => o with { SupportsJsonSchema = v }),
+        new("supports-json-object", o => o.SupportsJsonObject, (o, v) => o with { SupportsJsonObject = v }),
+        new("supports-temperature", o => o.SupportsTemperature, (o, v) => o with { SupportsTemperature = v }),
+        new("supports-top-p", o => o.SupportsTopP, (o, v) => o with { SupportsTopP = v }),
+        new("supports-top-k", o => o.SupportsTopK, (o, v) => o with { SupportsTopK = v }),
+        new("supports-seed", o => o.SupportsSeed, (o, v) => o with { SupportsSeed = v }),
+        new("supports-presence-penalty", o => o.SupportsPresencePenalty, (o, v) => o with { SupportsPresencePenalty = v }),
+        new("supports-frequency-penalty", o => o.SupportsFrequencyPenalty, (o, v) => o with { SupportsFrequencyPenalty = v }),
+        new("supports-tool-use", o => o.SupportsToolUse, (o, v) => o with { SupportsToolUse = v }),
+        new("supports-agent-sessions", o => o.SupportsAgentSessions, (o, v) => o with { SupportsAgentSessions = v }),
+        new("supports-agent-tool-use", o => o.SupportsAgentToolUse, (o, v) => o with { SupportsAgentToolUse = v }),
+        new("supports-agent-turn-instructions", o => o.SupportsAgentTurnInstructions, (o, v) => o with { SupportsAgentTurnInstructions = v }),
+        new("supports-prompt-images", o => o.SupportsPromptImages, (o, v) => o with { SupportsPromptImages = v }),
+        new("supports-prompt-documents", o => o.SupportsPromptDocuments, (o, v) => o with { SupportsPromptDocuments = v }),
+        new("supports-tool-result-images", o => o.SupportsToolResultImages, (o, v) => o with { SupportsToolResultImages = v }),
+        new("supports-tool-result-documents", o => o.SupportsToolResultDocuments, (o, v) => o with { SupportsToolResultDocuments = v }),
+        new("supports-service-tiers", o => o.SupportsServiceTiers, (o, v) => o with { SupportsServiceTiers = v })
+    ];
+
+    private static readonly Dictionary<string, LlmReasoningLevel> ReasoningLevelNames =
+        Enum.GetValues<LlmReasoningLevel>().ToDictionary(ReasoningLevelName, StringComparer.Ordinal);
+
+    /// <summary>The largest whole number a double holds exactly; a larger count is refused.</summary>
+    private const double LargestExactInteger = 9007199254740992d;
+
+    /// <summary>The models table of the edit form: one row per listed model, then every model that has a saved value or
     /// is the connection's model and that the list lacks.</summary>
     private SetupModelTableField ModelsTable()
     {
@@ -481,10 +518,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             .DistinctBy(model => model.Id, StringComparer.Ordinal)
             .ToDictionary(model => model.Id, StringComparer.Ordinal);
         HashSet<string> ids = new(listed.Keys, StringComparer.Ordinal);
-        foreach ((string modelId, LlmCapabilityOverrides overrides) in _draft.ModelCapabilityOverrides)
-        {
-            if (overrides.MaxContextTokens is not null || overrides.ThinkingTokenBudget is not null) ids.Add(modelId);
-        }
+        ids.UnionWith(_draft.ModelCapabilityOverrides.Keys);
         if (!string.IsNullOrWhiteSpace(_model)) ids.Add(_model);
         ids.UnionWith(this.KeptModelIds());
         List<SetupModelRow> rows = [.. ids.Select(id => listed.TryGetValue(id, out LlmModel? model) ? ModelRow(model) : UnlistedRow(id))];
@@ -493,9 +527,102 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             _definition.OffersContextLengths,
             _definition.OffersThinkingCaps && !_definition.ServiceTiers!.IsDefaultOn(_draft.Endpoint),
             value => Edit(() => SetModel(value)),
-            (modelId, value) => Edit(() => SetModelOverride(modelId, current => current with { MaxContextTokens = value })),
-            (modelId, value) => Edit(() => SetModelOverride(modelId, current => current with { ThinkingTokenBudget = value is { } budget ? (int?)budget : null })));
+            (modelId, name, value) => value is { } number && RefuseModelValue(name, number) is { } refusal
+                ? RefuseModelEdit("model-value-invalid", refusal)
+                : Edit(() => SetModelOverride(modelId, current => WithModelValue(current, name, value))),
+            (modelId, switchName, support) => ModelSwitches.FirstOrDefault(item => item.Name == switchName) is { } modelSwitch
+                ? Edit(() => SetModelOverride(modelId, current => modelSwitch.Set(current, support switch
+                {
+                    SetupSupport.Supported => InferenceSupport.Supported,
+                    SetupSupport.Unsupported => InferenceSupport.Unsupported,
+                    _ => null
+                })))
+                : RefuseModelEdit("model-switch-unknown", $"Unknown support switch {switchName}."),
+            SetModelReasoningLevels);
     }
+
+    private static SetupEditResult RefuseModelEdit(string code, string message) =>
+        new(SetupEditState.Invalid, [new(code, message, "models")]);
+
+    /// <summary>The refusal message for a value outside its range, or null when the value is allowed. A range check
+    /// that a NaN fails refuses it.</summary>
+    private static string? RefuseModelValue(SetupModelValue name, double value) => name switch
+    {
+        SetupModelValue.ContextLength => IsWhole(value, 4096) ? null : "The context length must be a whole number of 4096 or more.",
+        SetupModelValue.ThinkingCap => IsWhole(value, 256, int.MaxValue) ? null : "The thinking cap must be a whole number of 256 or more.",
+        SetupModelValue.Temperature => value is >= 0 and <= 2 ? null : "Temperature must be between 0 and 2.",
+        SetupModelValue.TopP => value is > 0 and <= 1 ? null : "top_p must be greater than 0 and at most 1.",
+        SetupModelValue.TopK => IsWhole(value, 1, int.MaxValue) ? null : "top_k must be a whole number of 1 or more.",
+        SetupModelValue.PresencePenalty or SetupModelValue.FrequencyPenalty =>
+            value is >= -2 and <= 2 ? null : "The penalty must be between -2 and 2.",
+        SetupModelValue.MaxOutputTokens => IsWhole(value, 1, int.MaxValue) ? null : "Maximum output tokens must be a whole number of 1 or more.",
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, null)
+    };
+
+    private static bool IsWhole(double value, double minimum, double maximum = LargestExactInteger) =>
+        value >= minimum && value <= maximum && value == Math.Floor(value);
+
+    /// <summary>The model's overrides with one number set, or cleared when <paramref name="value"/> is null. The value
+    /// was checked by <see cref="RefuseModelValue"/>.</summary>
+    private static LlmCapabilityOverrides WithModelValue(LlmCapabilityOverrides current, SetupModelValue name, double? value) => name switch
+    {
+        SetupModelValue.ContextLength => current with { MaxContextTokens = value is { } length ? (long)length : null },
+        SetupModelValue.ThinkingCap => current with { ThinkingTokenBudget = value is { } cap ? (int)cap : null },
+        SetupModelValue.Temperature => current with { Temperature = value },
+        SetupModelValue.TopP => current with { TopP = value },
+        SetupModelValue.TopK => current with { TopK = value is { } topK ? (int)topK : null },
+        SetupModelValue.PresencePenalty => current with { PresencePenalty = value },
+        SetupModelValue.FrequencyPenalty => current with { FrequencyPenalty = value },
+        SetupModelValue.MaxOutputTokens => current with { MaxOutputTokens = value is { } tokens ? (int)tokens : null },
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, null)
+    };
+
+    /// <summary>Replaces one model's reasoning levels: null clears the override so the catalog's levels apply, an empty
+    /// list stores an empty set, and each name is a level's kebab-case name.</summary>
+    private SetupEditResult SetModelReasoningLevels(string modelId, IReadOnlyList<string>? names)
+    {
+        HashSet<LlmReasoningLevel>? levels = null;
+        if (names is not null)
+        {
+            levels = [];
+            foreach (string name in names)
+            {
+                if (!ReasoningLevelNames.TryGetValue(name, out LlmReasoningLevel level))
+                    return RefuseModelEdit("model-level-unknown", $"Unknown reasoning level {name}.");
+                levels.Add(level);
+            }
+        }
+        return Edit(() => SetModelOverride(modelId, current => current with { ReasoningLevels = levels }));
+    }
+
+    private static string ReasoningLevelName(LlmReasoningLevel level) =>
+        level == LlmReasoningLevel.ExtraHigh ? "extra-high" : level.ToString().ToLowerInvariant();
+
+    /// <summary>A row's six kept values, each null when unset.</summary>
+    private static Dictionary<SetupModelValue, double?> ModelValues(LlmCapabilityOverrides? overrides) => new()
+    {
+        [SetupModelValue.Temperature] = overrides?.Temperature,
+        [SetupModelValue.TopP] = overrides?.TopP,
+        [SetupModelValue.TopK] = overrides?.TopK,
+        [SetupModelValue.PresencePenalty] = overrides?.PresencePenalty,
+        [SetupModelValue.FrequencyPenalty] = overrides?.FrequencyPenalty,
+        [SetupModelValue.MaxOutputTokens] = overrides?.MaxOutputTokens
+    };
+
+    /// <summary>A row's support switches. An unset switch, and one holding Unknown, which no row edit writes, read as Default.</summary>
+    private static Dictionary<string, SetupSupport> ModelSwitchStates(LlmCapabilityOverrides? overrides) =>
+        ModelSwitches.ToDictionary(item => item.Name, item => overrides is null ? SetupSupport.Default : item.Get(overrides) switch
+        {
+            InferenceSupport.Supported => SetupSupport.Supported,
+            InferenceSupport.Unsupported => SetupSupport.Unsupported,
+            _ => SetupSupport.Default
+        }, StringComparer.Ordinal);
+
+    /// <summary>A row's reasoning-level names in level order, or null when the model has no override.</summary>
+    private static List<string>? ModelReasoningLevels(LlmCapabilityOverrides? overrides) =>
+        overrides?.ReasoningLevels is { } levels
+            ? [.. Enum.GetValues<LlmReasoningLevel>().Where(levels.Contains).Select(ReasoningLevelName)]
+            : null;
 
     /// <summary>A row for one listed model.</summary>
     private SetupModelRow ModelRow(LlmModel model)
@@ -507,7 +634,8 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
                 LimitOptions(4096, model.MaxContextTokens ?? 1048576)),
             LimitChoice(overrides?.ThinkingTokenBudget, "No cap",
                 LimitOptions(256, Math.Min(model.MaxOutputTokens ?? 65536,
-                    overrides?.MaxContextTokens is { } context ? context : long.MaxValue))));
+                    overrides?.MaxContextTokens is { } context ? context : long.MaxValue))),
+            ModelValues(overrides), ModelSwitchStates(overrides), ModelReasoningLevels(overrides));
     }
 
     /// <summary>A row for a model the list lacks, kept because it has a saved value or is the connection's model.</summary>
@@ -517,7 +645,8 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         return new(modelId, ModelNames.GetValueOrDefault(modelId) ?? modelId, false, modelId == _model,
             LimitChoice(overrides?.MaxContextTokens, "Default", LimitOptions(4096, 1048576)),
             LimitChoice(overrides?.ThinkingTokenBudget, "No cap",
-                LimitOptions(256, Math.Min(65536, overrides?.MaxContextTokens ?? long.MaxValue))));
+                LimitOptions(256, Math.Min(65536, overrides?.MaxContextTokens ?? long.MaxValue))),
+            ModelValues(overrides), ModelSwitchStates(overrides), ModelReasoningLevels(overrides));
     }
 
     /// <summary>A row's dropdown: the saved value selects a matching option; a saved value among none is added as one
@@ -1261,7 +1390,7 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
                 ModelId = settings.ModelId,
                 Runtime = new() { WorkingDirectory = string.Empty, Policy = new LlmAgentHostRuntimePolicy { Sandbox = LlmAgentSandboxMode.ReadOnly } },
                 ToolHandler = (_, _) => throw new NotSupportedException("Setup tests grant no host tools.")
-            }, token).ConfigureAwait(false);
+            }, _ => Task.FromResult(settings.CurrentConnection()), token).ConfigureAwait(false);
             Fence(token);
             completed = false;
             await foreach (LlmAgentEvent item in session.RunTurnAsync(new()

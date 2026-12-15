@@ -49,7 +49,20 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
             ReasoningModelId(modelId),
             ILlmCatalogCapabilities.EntryFor(connection, modelId))
             with { ReasoningLevels = GetCapabilities(connection, modelId).ReasoningLevels };
-        bool requestReasoningText = GetCapabilities(connection, modelId).SupportsReasoningText != InferenceSupport.Unsupported;
+        LlmProviderCapabilities capabilities = GetCapabilities(connection, modelId);
+        // The payload writes temperature, top_p and top_k as normalization leaves them; a request the sampling check
+        // refuses at its mapped reasoning level carries nothing. No penalty is written, so those stay not sent.
+        string[] samplingNames = [LlmRequestSettingNames.Temperature, LlmRequestSettingNames.TopP, LlmRequestSettingNames.TopK];
+        foreach (string name in samplingNames)
+        {
+            if (LlmModelValueDescriptions.Describe(connection, modelId, name, capabilities,
+                normalized => SamplingCarried(normalized, profile)) is { } kept)
+            {
+                settings[settings.FindIndex(setting => setting.Name == name)] = kept;
+            }
+        }
+
+        bool requestReasoningText = capabilities.SupportsReasoningText != InferenceSupport.Unsupported;
         bool budgetEmitted = false;
         bool effortEmitted = false;
         bool summariesEmitted = false;
@@ -69,17 +82,21 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
             summariesEmitted |= fields.Thinking is { } thinking && (string?)thinking["display"] == "summarized";
         }
 
+        // A kept output cap replaces the client default as max_tokens; a thinking budget is still added to it.
+        LlmRequestSetting? keptMax = LlmModelValueDescriptions.Describe(
+            connection, modelId, LlmRequestSettingNames.MaxOutputTokens, capabilities);
         int maxOutputIndex = settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.MaxOutputTokens);
         if (budgetEmitted)
         {
             settings[settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.ThinkingBudget)] =
                 new(LlmRequestSettingNames.ThinkingBudget, null, LlmRequestSettingSource.VariesWithRequest, "reasoning level");
-            settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens, null,
-                LlmRequestSettingSource.VariesWithRequest, "reasoning level");
+            settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens, keptMax?.Value,
+                LlmRequestSettingSource.VariesWithRequest,
+                keptMax is null ? "reasoning level" : "reasoning level adds its thinking budget to this value");
         }
         else
         {
-            settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens,
+            settings[maxOutputIndex] = keptMax ?? new(LlmRequestSettingNames.MaxOutputTokens,
                 DefaultMaxOutputTokens.ToString(CultureInfo.InvariantCulture), LlmRequestSettingSource.ClientDefault);
         }
 
@@ -184,18 +201,46 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
             ReasoningModelId(request.ModelId), ILlmCatalogCapabilities.EntryFor(connection, request.ModelId))
             with { ReasoningLevels = capabilities.ReasoningLevels };
         request = request with { ReasoningLevel = AnthropicModelProfiles.MapReasoning(profile, request.ReasoningLevel) };
-        // First-party post-4.6 models accept these defaults without offering controllable sampling.
-        LlmChatRequest samplingRequest = Transport == LlmTransport.AnthropicMessages
-            && profile.AllowsSampling == InferenceSupport.Unsupported
-                ? request with
-                {
-                    Temperature = request.Temperature == 1 ? null : request.Temperature,
-                    TopP = request.TopP is >= 0.99 ? null : request.TopP
-                }
-                : request;
-        AnthropicModelProfiles.ValidateSampling(samplingRequest, profile);
+        AnthropicModelProfiles.ValidateSampling(SamplingRequest(request, profile), profile);
         LlmStructuredOutputEnforcement? enforcement = AnthropicSchemas.Enforcement(request, capabilities);
         return (capabilities, enforcement);
+    }
+
+    /// <summary>First-party post-4.6 models accept the default temperature and top_p without offering controllable
+    /// sampling, so the sampling check treats those defaults as unset.</summary>
+    private LlmChatRequest SamplingRequest(LlmChatRequest request, AnthropicModelProfile profile) =>
+        Transport == LlmTransport.AnthropicMessages && profile.AllowsSampling == InferenceSupport.Unsupported
+            ? request with
+            {
+                Temperature = request.Temperature == 1 ? null : request.Temperature,
+                TopP = request.TopP is >= 0.99 ? null : request.TopP
+            }
+            : request;
+
+    /// <summary>Whether a normalized request holding one sampling value passes the checks a send applies at its mapped
+    /// reasoning level: true when it does, false when the sampling check refuses it, null when the level maps to no
+    /// native effort and the request cannot be made.</summary>
+    private bool? SamplingCarried(LlmChatRequest normalized, AnthropicModelProfile profile)
+    {
+        LlmChatRequest mapped;
+        try
+        {
+            mapped = normalized with { ReasoningLevel = AnthropicModelProfiles.MapReasoning(profile, normalized.ReasoningLevel) };
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+
+        try
+        {
+            AnthropicModelProfiles.ValidateSampling(SamplingRequest(mapped, profile), profile);
+            return true;
+        }
+        catch (Exception exception) when (exception is NotSupportedException or ArgumentOutOfRangeException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

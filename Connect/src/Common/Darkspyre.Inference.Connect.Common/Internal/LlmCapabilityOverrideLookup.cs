@@ -23,6 +23,22 @@ internal static class LlmCapabilityOverrideLookup
         return capabilities;
     }
 
+    /// <summary>Fills only unset request values from the model's kept values on this connection.</summary>
+    internal static LlmChatRequest WithModelDefaults(LlmChatRequest request, LlmConnection connection)
+    {
+        if (!connection.ModelCapabilityOverrides.TryGetValue(request.ModelId, out LlmCapabilityOverrides? values))
+            return request;
+        return request with
+        {
+            Temperature = request.Temperature ?? values.Temperature,
+            TopP = request.TopP ?? values.TopP,
+            TopK = request.TopK ?? values.TopK,
+            PresencePenalty = request.PresencePenalty ?? values.PresencePenalty,
+            FrequencyPenalty = request.FrequencyPenalty ?? values.FrequencyPenalty,
+            MaxOutputTokens = request.MaxOutputTokens ?? values.MaxOutputTokens,
+        };
+    }
+
     /// <summary>The context length set for the model on this connection, or null.</summary>
     internal static long? ContextLength(LlmConnection connection, string modelId) =>
         connection.ModelCapabilityOverrides.TryGetValue(modelId, out LlmCapabilityOverrides? overrides)
