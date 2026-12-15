@@ -35,7 +35,9 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
     // The host folder that holds schema scratch and the host-tools service; AGY's environment names it to the MCP program.
     private readonly ILlmDataFolder _dataFolder;
     private readonly AntigravityLaunch _defaults;
-    private readonly LlmConnection _connection;
+    private LlmConnection _connection;
+    // Resolves the connection as it now is; each turn refreshes _connection from it before Admit decides capabilities and effort.
+    private readonly LiveConnection _live;
     // The session's host tools, when it offers any; their session ID reaches AGY's MCP program through the environment.
     private readonly AntigravityHostTools? _hostTools;
     internal Action? InputSent { get; set; }
@@ -81,6 +83,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         ILlmDataFolder dataFolder,
         AntigravityLaunch defaults,
         LlmConnection connection,
+        LiveConnection live,
         AntigravityHostTools? hostTools,
         string? introduction,
         string? openingNotice)
@@ -92,6 +95,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         _dataFolder = dataFolder;
         _defaults = defaults;
         _connection = connection;
+        _live = live;
         _launch = defaults;
         _introduction = introduction;
         _openingNotice = openingNotice;
@@ -134,13 +138,14 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         AntigravityLaunch launch,
         string? conversationId,
         LlmConnection connection,
+        LiveConnection live,
         AntigravityHostTools? hostTools,
         string? introduction,
         string? openingNotice,
         CancellationToken cancellationToken)
     {
         AntigravityCliLlmClient.ResolveCapabilities(connection, launch.ModelId);
-        var session = new AntigravityAgentSession(factory, executable, workingDirectory, dataFolder, launch, connection, hostTools,
+        var session = new AntigravityAgentSession(factory, executable, workingDirectory, dataFolder, launch, connection, live, hostTools,
             introduction, openingNotice);
         try
         {
@@ -231,6 +236,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        // The turn is one native request: read the connection once, before Admit's capability and effort decisions.
+        _connection = await _live(cancellationToken).ConfigureAwait(false);
         (AntigravityLaunch launch, string prompt, JsonElement? schema, bool introduces) = Admit(request);
         if (prompt.Length == 0)
         {

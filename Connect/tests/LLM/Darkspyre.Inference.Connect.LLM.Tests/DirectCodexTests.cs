@@ -223,6 +223,7 @@ public sealed class DirectCodexTests
         using var http = new HttpClient(handler);
         var client = new OpenAiCodexLlmClient(http);
         LlmConnection connection = Connection();
+        connection = connection with { Catalog = [new("model", "Model") { MaxContextTokens = 272000 }] };
         ResourcePreparationTests.GeneratedWrite? written = null;
         var access = new ResourcePreparationTests.Resources(new("workspace", "session", 0, []), [])
         {
@@ -233,9 +234,9 @@ public sealed class DirectCodexTests
             ModelId = "model",
             HostedTools = [new LlmImageGenerationTool()],
             CallerServices = new() { Resources = access }
-        }, [new("model", "Model") { MaxContextTokens = 272000 }], client,
+        }, client,
             (request, token) => client.StreamAsync(connection, request, token),
-            model => client.GetCapabilities(connection, model), new LearnedModelContext());
+            (current, model) => client.GetCapabilities(current, model), _ => Task.FromResult(connection), new LearnedModelContext());
 
         var events = new List<LlmAgentEvent>();
         await foreach (LlmAgentEvent item in session.RunTurnAsync(new() { Input = [new LlmAgentTextContent("Draw a cat")] }))

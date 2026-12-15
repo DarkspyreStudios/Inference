@@ -11,7 +11,7 @@ public sealed partial class ClaudeAgentResourcesTests
         var process = new ManualProcess();
         var factory = new SavedSessions(new Factory(process), _directory, "saved-1");
         await using ILlmAgentSession session = await Client(factory).ResumeSessionAsync("connection", Connection(), "saved-1",
-            Resuming(History(("t1", "first question", "first answer"))));
+            _ => Task.FromResult(Connection()), Resuming(History(("t1", "first question", "first answer"))));
 
         IReadOnlyList<string> arguments = factory.Invocation.Arguments;
         Assert.Contains("--resume=saved-1", arguments);

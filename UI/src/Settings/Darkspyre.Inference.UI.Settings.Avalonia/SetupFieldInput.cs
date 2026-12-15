@@ -184,7 +184,7 @@ public sealed class SetupFieldInput : UserControl
         if (this.field is SetupModelTableField)
         {
             // The models table is the field's whole view; its rows carry the controls, so no label wraps it.
-            this.modelTable = new ModelTableView((SetupModelTableField)this.field, this.settings, this.manager, this.switches, this.notice, this.edited, this.ApplyAsync);
+            this.modelTable = new ModelTableView((SetupModelTableField)this.field, this.settings, this.manager, this.host, this.switches, this.notice, this.edited, this.ApplyAsync);
             StackPanel layout = new() { Spacing = 4 };
             layout.Children.Add(this.modelTable);
             layout.Children.Add(this.error);

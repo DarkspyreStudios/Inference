@@ -29,8 +29,9 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         string connectionId,
         LlmConnection connection,
         LlmAgentSessionOptions options,
+        LiveConnection live,
         CancellationToken cancellationToken = default) =>
-        OpenConversationAsync(connectionId, connection, options, resumeThreadId: null, cancellationToken);
+        OpenConversationAsync(connectionId, connection, options, live, resumeThreadId: null, cancellationToken);
 
     /// <summary>The Claude CLI agent passes the session's reasoning effort to the CLI when its model reports effort
     /// support, and sends reasoning summaries on every turn; it sends no other request setting.</summary>
@@ -69,6 +70,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         string connectionId,
         LlmConnection connection,
         string threadId,
+        LiveConnection live,
         LlmAgentResumeOptions? options = null,
         CancellationToken cancellationToken = default)
     {
@@ -90,13 +92,14 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             SkillFolders = options.SkillFolders,
             FallbackModelIds = options.FallbackModelIds,
             ResourceOutputRetentionBytes = options.ResourceOutputRetentionBytes
-        }, threadId, cancellationToken);
+        }, live, threadId, cancellationToken);
     }
 
     private async Task<ILlmAgentSession> OpenConversationAsync(
         string connectionId,
         LlmConnection connection,
         LlmAgentSessionOptions options,
+        LiveConnection live,
         string? resumeThreadId,
         CancellationToken cancellationToken)
     {
@@ -114,7 +117,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         options = AgentAbilityTools.Apply(options);
         LlmAgentContext history = options.Context is null ? new()
             : ManagedAgentContext.WithoutContinuationState(options.Context, supportsResources: true).Context;
-        var conversation = new ClaudeConversation(this, connectionId, connection, options, workingDirectory, ephemeral, history,
+        var conversation = new ClaudeConversation(this, connectionId, connection, live, options, workingDirectory, ephemeral, history,
             resumeThreadId);
         await conversation.OpenAsync(cancellationToken);
         return conversation;
@@ -146,7 +149,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
     /// is <paramref name="identity"/>'s id, resumed with <c>--resume</c> when Resume is set, or a new id when null.
     /// </summary>
     [SuppressMessage("Design", "CA1031", Justification = "Failed opening preserves both the original failure and a genuine retirement failure.")]
-    private async Task<ClaudeAgentSession> OpenInnerAsync(string connectionId, LlmConnection connection,
+    private async Task<ClaudeAgentSession> OpenInnerAsync(string connectionId, LlmConnection connection, LiveConnection live,
         LlmAgentSessionOptions options, string workingDirectory, bool ephemeral, LlmAgentContext opening,
         (string Id, bool Resume)? identity, Action<LlmAgentEvent> record, Action<string, bool> steerSettled,
         Func<CancellationToken, ValueTask<bool>> beforeResults,
@@ -211,6 +214,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             resourceAccess,
             resourceScope,
             connection,
+            live,
             record,
             steerSettled,
             beforeResults,
@@ -325,6 +329,9 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         // The last model acknowledged by the CLI; _route guards reads and changes.
         private string? _selectedModelId;
         private LlmConnection _connection;
+        private JsonElement? _initialization;
+        // Resolves the connection as it now is; each turn refreshes _connection from it before its capability decisions.
+        private readonly LiveConnection _live;
         private readonly ClaudeRateLimitLog _rateLimits;
         private readonly ILogger _logger;
         private readonly HashSet<string> _accountedCalls = new(StringComparer.Ordinal);
@@ -389,6 +396,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             IInferenceResourceAccess? resourceAccess,
             InferenceResourceSelectionVersion? resourceScope,
             LlmConnection connection,
+            LiveConnection live,
             Action<LlmAgentEvent> record,
             Action<string, bool> steerSettled,
             Func<CancellationToken, ValueTask<bool>> beforeResults,
@@ -409,6 +417,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             SessionId = sessionId;
             _selectedModelId = initialModelId;
             _connection = connection;
+            _live = live;
             // The agent lane's tool-output support is after the connection's overrides, and after the model's too.
             _bridge = new McpToolBridge(McpServerName, tools, names, toolHandler, richRoute, richContent,
                 () => _connection, () => _resourceAccess, resourceScope);
@@ -520,10 +529,17 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
 
             JsonElement initialization = await SendControlRequestAsync(request, cancellationToken);
             if (initialization.ValueKind == JsonValueKind.Object && initialization.TryGetProperty("models", out _))
-                _connection = _connection with { Catalog = ClaudeCliModelCatalog.Project(initialization, _connection.Catalog) };
+            {
+                _initialization = initialization.Clone();
+                _connection = WithCliCatalog(_connection);
+            }
             await SetThinkingDisplayAsync(requestReasoningText, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
         }
+
+        private LlmConnection WithCliCatalog(LlmConnection connection) => _initialization is { } initialization
+            ? connection with { Catalog = ClaudeCliModelCatalog.Project(initialization, connection.Catalog) }
+            : connection;
 
         public IAsyncEnumerable<LlmAgentEvent> RunTurnAsync(
             LlmAgentTurnRequest request, CancellationToken cancellationToken = default) =>
@@ -553,6 +569,8 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     yield return new LlmAgentTurnCompletedEvent(ThreadId, emptyTurnId, LlmAgentCompletionReason.Completed, null);
                     yield break;
                 }
+                // The turn is one native request: combine its live catalog with the CLI's initialization models.
+                _connection = WithCliCatalog(await _live(cancellationToken));
                 string? selectedModelId;
                 lock (_route) { selectedModelId = _selectedModelId; }
                 LlmProviderCapabilities capabilities = ClaudeCliLlmClient.ResolveCapabilities(

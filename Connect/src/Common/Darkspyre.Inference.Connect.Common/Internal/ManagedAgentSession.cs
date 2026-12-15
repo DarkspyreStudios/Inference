@@ -16,14 +16,16 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     private readonly LlmOperationLifetime _resourceCallbacks = new();
     private readonly bool _supportsResources;
     private InferenceResourceSelectionVersion? _resourceScope;
-    private readonly LlmConnection _connection;
+    // The connection the last request boundary read from _live; redaction and tool-failure text use it outside a request.
+    private LlmConnection _connection;
+    // Resolves the connection as it now is. Each request boundary reads it once and passes that value to everything the request does.
+    private readonly LiveConnection _live;
     private readonly LlmAgentSessionOptions _options;
     private readonly LlmAgentExecutionOptions _execution;
-    private readonly IReadOnlyList<LlmModel> _models;
     private readonly ILlmContextEstimator _estimator;
     // The client's continuation codec, read from the estimator, which is the client; null keeps the shared rules.
     private readonly ILlmContinuationCodec? _codec;
-    private readonly Func<string, LlmProviderCapabilities> _capabilities;
+    private readonly Func<LlmConnection, string, LlmProviderCapabilities> _capabilities;
     private readonly Func<LlmChatRequest, CancellationToken, IAsyncEnumerable<LlmStreamEvent>> _stream;
     private readonly Dictionary<string, LlmAgentToolDefinition> _tools;
     private LlmAgentToolHandler? _toolHandler;
@@ -54,9 +56,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
 
     internal static async Task<ManagedAgentSession> CreateAsync(string connectionId, LlmConnection connection,
         LlmAgentSessionOptions options,
-        IReadOnlyList<LlmModel> models, ILlmContextEstimator estimator,
+        ILlmContextEstimator estimator,
         Func<LlmChatRequest, CancellationToken, IAsyncEnumerable<LlmStreamEvent>> stream,
-        Func<string, LlmProviderCapabilities> capabilities, LearnedModelContext learned, Action? openingFence = null,
+        Func<LlmConnection, string, LlmProviderCapabilities> capabilities, LiveConnection live, LearnedModelContext learned, Action? openingFence = null,
         ILlmProviderCompaction? providerCompaction = null, ILlmStepRetryPolicy? retryPolicy = null,
         ILlmSessionHostedTools? sessionHostedTools = null, CancellationToken cancellationToken = default)
     {
@@ -64,17 +66,17 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         openingFence?.Invoke();
         options = ClientTools.Snapshot(options);
         bool supportsResources = estimator is ILlmResourcePreparationClient { CanPrepareResources: true }
-            && (capabilities(options.ModelId).SupportsPromptDocuments != InferenceSupport.Unsupported);
+            && (capabilities(connection, options.ModelId).SupportsPromptDocuments != InferenceSupport.Unsupported);
         cancellationToken.ThrowIfCancellationRequested();
         openingFence?.Invoke();
-        var session = new ManagedAgentSession(connectionId, connection, options, models, estimator, stream, capabilities,
+        var session = new ManagedAgentSession(connectionId, connection, options, estimator, stream, capabilities, live,
             supportsResources, learned, providerCompaction, retryPolicy, sessionHostedTools);
         try
         {
             using var operation = session._resourceCallbacks.Enter(cancellationToken);
             // Validates the opening's projected request.
-            _ = await session.EstimateAsync(session.Request(session._context, session.BaseTurn()), ResourceSizes.None,
-                operation.Token).ConfigureAwait(false);
+            _ = await session.EstimateAsync(connection, session.Request(connection, session._context, session.BaseTurn()),
+                ResourceSizes.None, operation.Token).ConfigureAwait(false);
             void Fence() { session.FenceResourceCallback(operation.Token); openingFence?.Invoke(); }
             if (options.CallerServices?.Resources is { } access)
             {
@@ -98,9 +100,10 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     }
 
     private ManagedAgentSession(string connectionId, LlmConnection connection, LlmAgentSessionOptions options,
-        IReadOnlyList<LlmModel> models, ILlmContextEstimator estimator,
+        ILlmContextEstimator estimator,
         Func<LlmChatRequest, CancellationToken, IAsyncEnumerable<LlmStreamEvent>> stream,
-        Func<string, LlmProviderCapabilities> capabilities, bool supportsResources, LearnedModelContext learned,
+        Func<LlmConnection, string, LlmProviderCapabilities> capabilities, LiveConnection live, bool supportsResources,
+        LearnedModelContext learned,
         ILlmProviderCompaction? providerCompaction, ILlmStepRetryPolicy? retryPolicy, ILlmSessionHostedTools? sessionHostedTools)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(options.ModelId);
@@ -112,19 +115,19 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         _retryPolicy = retryPolicy ?? DefaultStepRetryPolicy.Instance;
         _sessionHostedTools = sessionHostedTools?.SessionHostedTools ?? [];
         _connection = connection;
-        _models = Array.AsReadOnly(models.ToArray());
         _estimator = estimator;
         _codec = (estimator as ILlmContinuationCodecSource)?.ContinuationCodec;
         _stream = stream;
         _capabilities = capabilities;
+        _live = live;
         IReadOnlyList<LlmHostedTool> offered = HostedTools.WithoutUnoffered(options.HostedTools,
-            capabilities(options.ModelId).HostedTools);
-        HostedTools.Validate(offered, options.MaxHostedTurns, capabilities(options.ModelId).HostedTools);
-        ClientTools.ValidateManagedOpening(options, capabilities(options.ModelId), supportsResources);
+            capabilities(connection, options.ModelId).HostedTools);
+        HostedTools.Validate(offered, options.MaxHostedTurns, capabilities(connection, options.ModelId).HostedTools);
+        ClientTools.ValidateManagedOpening(options, capabilities(connection, options.ModelId), supportsResources);
         // A generated image is saved as a session resource, so without resource access the image tool is dropped (B4).
         _hostedTools = options.CallerServices?.Resources is null
-            ? [.. offered.Where(tool => tool is not LlmImageGenerationTool)] : offered;
-        _execution = ManagedAgentPolicy.Normalize(options.ExecutionOptions ?? new(), Model(options.ModelId));
+            ? [.. options.HostedTools.Where(tool => tool is not LlmImageGenerationTool)] : options.HostedTools;
+        _execution = ManagedAgentPolicy.Normalize(options.ExecutionOptions ?? new(), null);
         _toolHandler = options.ToolHandler;
         _callerServices = options.CallerServices;
         _options = options with
@@ -156,16 +159,17 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     {
         using var operation = _resourceCallbacks.Enter(cancellationToken);
         cancellationToken = operation.Token;
+        LlmConnection current = await RefreshAsync(cancellationToken).ConfigureAwait(false);
         LlmAgentContext source;
         CompactionLimits? limits;
         LlmAgentTurnRequest turn;
         lock (_sync)
         {
             ThrowIfDisposed();
-            RequireCapability(Capabilities.SupportsCompactNow);
+            RequireCapability(CapabilitiesFor(current).SupportsCompactNow);
             RequireIdle();
             source = _context;
-            limits = Limits(_options.ModelId);
+            limits = Limits(current, _options.ModelId);
             if (source.Entries.Count == 0 || limits is null) return null;
             turn = BaseTurn();
             _segmentActive = true;
@@ -173,7 +177,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         try
         {
             string lastTurnId = source.Entries[^1].TurnId;
-            CompactionResult result = await CompactAsync(source, turn, lastTurnId,
+            CompactionResult result = await CompactAsync(current, source, turn, lastTurnId,
                 new HashSet<string>(StringComparer.Ordinal), limits, static (_, _) => ValueTask.CompletedTask,
                 cancellationToken).ConfigureAwait(false);
             if (!result.Changed) return null;
@@ -198,7 +202,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         lock (_sync)
         {
             ThrowIfDisposed();
-            return Task.FromResult(Capabilities);
+            return Task.FromResult(CapabilitiesFor(_connection));
         }
     }
 
@@ -206,17 +210,18 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        LlmConnection current = await RefreshAsync(cancellationToken).ConfigureAwait(false);
         IInferenceResourceAccess? access;
         InferenceResourceReference[] references;
         LlmAgentTurnRequest? prospective = null;
         lock (_sync)
         {
             ThrowIfDisposed();
-            RequireCapability(Capabilities.SupportsContextStatus);
+            RequireCapability(CapabilitiesFor(current).SupportsContextStatus);
             if (prospectiveTurn is not null)
             {
                 RequireIdle();
-                prospective = FreezeTurn(prospectiveTurn);
+                prospective = FreezeTurn(current, prospectiveTurn);
             }
             access = _callerServices?.Resources;
             references = [.. ResourceReferences(_context, prospective ?? _run?.Turn ?? BaseTurn())];
@@ -240,37 +245,39 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 measured = _run is null ? _context : WithQueuedSteering(_context, _run);
                 measuredTurn = _run?.Turn ?? BaseTurn();
             }
-            request = Request(measured, measuredTurn);
+            request = Request(current, measured, measuredTurn);
         }
-        return Status(measured, measuredTurn, await MeasureAsync(request, resources, cancellationToken).ConfigureAwait(false));
+        return Status(current, measured, measuredTurn,
+            await MeasureAsync(current, request, resources, cancellationToken).ConfigureAwait(false));
     }
 
     public async Task<LlmRequestAccounting> MeasureContextAsync(LlmAgentContext proposedContext,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        LlmConnection current = await RefreshAsync(cancellationToken).ConfigureAwait(false);
         LlmAgentTurnRequest turn;
         LlmChatRequest request;
         long revision;
         lock (_sync)
         {
             ThrowIfDisposed();
-            RequireCapability(Capabilities.SupportsContextStatus);
+            RequireCapability(CapabilitiesFor(current).SupportsContextStatus);
             if (_segmentActive) { throw new InvalidOperationException("Proposal accounting requires idle or paused execution."); }
             turn = _run?.Turn ?? BaseTurn();
-            var proposal = ManagedAgentContext.Import(proposedContext, _connection, turn.ModelId!, _codec, _supportsResources).Context;
+            var proposal = ManagedAgentContext.Import(proposedContext, current, turn.ModelId!, _codec, _supportsResources).Context;
             if (_run is not null) { proposal = WithQueuedSteering(proposal, _run); }
-            request = Request(proposal, turn);
+            request = Request(current, proposal, turn);
             revision = _context.Revision;
         }
-        ContextEstimate? used = Corrected(await MeasureAsync(request, ResourceSizes.None, cancellationToken).ConfigureAwait(false),
-            turn.ModelId!);
+        ContextEstimate? used = Corrected(
+            await MeasureAsync(current, request, ResourceSizes.None, cancellationToken).ConfigureAwait(false), turn.ModelId!);
         cancellationToken.ThrowIfCancellationRequested();
         return ManagedAgentPolicy.Account(turn.ModelId!, used,
-            _execution.ContextPolicy, Model(turn.ModelId!), LearnedLimit(turn.ModelId!)) with
+            _execution.ContextPolicy, Model(current, turn.ModelId!), LearnedLimit(current, turn.ModelId!)) with
         {
             ContextRevision = revision,
-            OutputLimitEnforcement = _capabilities(turn.ModelId!).OutputLimitEnforcement
+            OutputLimitEnforcement = _capabilities(current, turn.ModelId!).OutputLimitEnforcement
         };
     }
 
@@ -284,7 +291,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         lock (_sync)
         {
             ThrowIfDisposed();
-            RequireCapability(Capabilities.SupportsContextCapture);
+            RequireCapability(CapabilitiesFor(_connection).SupportsContextCapture);
             if (_segmentActive) { throw new InvalidOperationException("Capture requires settled execution."); }
             capture = ManagedAgentContext.Copy(_context, options?.IncludeAttachmentData == true);
             access = _callerServices?.Resources;
@@ -309,15 +316,16 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     {
         using var operation = _resourceCallbacks.Enter(cancellationToken);
         cancellationToken = operation.Token;
+        LlmConnection current = await RefreshAsync(cancellationToken).ConfigureAwait(false);
         LlmAgentContext replacement;
         IInferenceResourceAccess? access;
         lock (_sync)
         {
             ThrowIfDisposed();
-            RequireCapability(Capabilities.SupportsContextReplacement);
+            RequireCapability(CapabilitiesFor(current).SupportsContextReplacement);
             RequireIdle();
             RequireRevision(expectedRevision);
-            replacement = ManagedAgentContext.Import(context, _connection, _options.ModelId, _codec, _supportsResources).Context;
+            replacement = ManagedAgentContext.Import(context, current, _options.ModelId, _codec, _supportsResources).Context;
             access = _callerServices?.Resources;
         }
         if (access is not null)
@@ -327,7 +335,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 () => FenceResourceCallback(cancellationToken), cancellationToken).ConfigureAwait(false);
         }
         // Validates the replacement's projected request.
-        _ = await EstimateAsync(Request(replacement, BaseTurn()), ResourceSizes.None, cancellationToken).ConfigureAwait(false);
+        _ = await EstimateAsync(current, Request(current, replacement, BaseTurn()), ResourceSizes.None, cancellationToken)
+            .ConfigureAwait(false);
         lock (_sync)
         {
             FenceResourceCallback(cancellationToken);
@@ -347,6 +356,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         lock (_sync) { ThrowIfDisposed(); access = _callerServices?.Resources; scope = _resourceScope; }
         if (access is not null && scope is not null)
             LlmResourcePreparation.ValidateScope(access, scope, () => FenceResourceCallback(admission.Token), admission.Token);
+        LlmConnection current = await RefreshAsync(admission.Token).ConfigureAwait(false);
         LiveRun run;
         Segment segment;
         LlmAgentTurnRequest turn;
@@ -357,9 +367,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             cancellationToken.ThrowIfCancellationRequested();
             ThrowIfDisposed();
             RequireIdle();
-            turn = FreezeTurn(request);
+            turn = FreezeTurn(current, request);
             // Validate the entire projected request before mutating context or emitting start.
-            _ = ManagedAgentContext.Import(_context, _connection, turn.ModelId!, _codec, _supportsResources);
+            _ = ManagedAgentContext.Import(_context, current, turn.ModelId!, _codec, _supportsResources);
             turnId = NewId();
             // Empty input appends no user entry: the turn sends the context as it is.
             LlmAgentContextEntry? user = turn.Input.Count == 0 && turn.Attachments.Count == 0
@@ -372,8 +382,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         bool started = false;
         try
         {
-            LlmAgentContextStatus status = Status(projected, turn,
-                await EstimateAsync(Request(projected, turn), ResourceSizes.None, cancellationToken).ConfigureAwait(false));
+            LlmAgentContextStatus status = Status(current, projected, turn,
+                await EstimateAsync(current, Request(current, projected, turn), ResourceSizes.None, cancellationToken).ConfigureAwait(false));
             lock (_sync)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -401,7 +411,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        RequireCapability(Capabilities.SupportsCompactionHandoff);
+        RequireCapability(CapabilitiesFor(_connection).SupportsCompactionHandoff);
         yield break;
     }
 
@@ -419,9 +429,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             ThrowIfDisposed();
             LiveRun run = _run is { Terminal: false } active && active.Id == turnId ? active
                 : throw new LlmSteerNotAdmittedException("The turn ID is stale or terminal.");
-            if (Capabilities.SupportsSteering != InferenceSupport.Supported)
+            if (CapabilitiesFor(_connection).SupportsSteering != InferenceSupport.Supported)
                 throw new NotSupportedException("The selected model does not support steering.");
-            LlmProviderCapabilities capabilities = _capabilities(run.Turn.ModelId ?? _options.ModelId);
+            LlmProviderCapabilities capabilities = _capabilities(_connection, run.Turn.ModelId ?? _options.ModelId);
             foreach (LlmMessageAttachment attachment in attachments)
                 if (LlmRequestNormalizer.Omission(attachment, capabilities, _callerServices?.Resources is not null) is { } reason)
                     throw new NotSupportedException(reason);
@@ -440,7 +450,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             cancellationToken.ThrowIfCancellationRequested();
             ThrowIfDisposed();
             run = RequireRun(turnId);
-            RequireCapability(Capabilities.SupportsInterrupt);
+            RequireCapability(CapabilitiesFor(_connection).SupportsInterrupt);
             run.Steering.Clear();
             producer = _producer;
             if (!_segmentActive) { _run = null; run.Dispose(); return; }
@@ -612,6 +622,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             if (emptied.Count > 0 && !preserve && !await SummarizeOmittedAsync(run, emptied, writer, token).ConfigureAwait(false)) return;
             while (run.Iterations < _execution.MaxModelIterations)
             {
+                LlmConnection current;
                 LlmChatRequest request;
                 LlmAgentContextStatus status;
                 ContextEstimate? estimate;
@@ -627,12 +638,12 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 foreach (string steerId in taken)
                     await writer.WriteAsync(new LlmAgentSteerTakenEvent(ThreadId, run.Id, steerId), token);
                 var resources = await ResolveResourcesAsync(access, references, token).ConfigureAwait(false);
-                (request, estimate, status) = await MeasureStepAsync(run, resources, token).ConfigureAwait(false);
+                (current, request, estimate, status) = await MeasureStepAsync(run, resources, token).ConfigureAwait(false);
                 await writer.WriteAsync(new LlmAgentContextStatusEvent(ThreadId, run.Id, status), token);
                 if (status.NeedsCompaction is true && !preserve)
                 {
                     if (!await CompactRunAsync(run, writer, token).ConfigureAwait(false)) return;
-                    (request, estimate, status) = await MeasureStepAsync(run, resources, token).ConfigureAwait(false);
+                    (current, request, estimate, status) = await MeasureStepAsync(run, resources, token).ConfigureAwait(false);
                     await writer.WriteAsync(new LlmAgentContextStatusEvent(ThreadId, run.Id, status), token);
                 }
                 string stepId = NewId();
@@ -719,7 +730,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                         }
                         catch (StepResend resend) when (result is null && !token.IsCancellationRequested)
                         {
-                            bool hostedTools = hostedStarted || _hostedTools.Any(tool => tool is not LlmImageGenerationTool);
+                            bool hostedTools = hostedStarted || request.HostedTools.Any(tool => tool is not LlmImageGenerationTool);
                             int? nextAttempt = hostedTools ? null : retries.Values.Sum() + 2;
                             run.UsageUnknown = true;
                             await writer.WriteAsync(new LlmAgentResponseRecoveryEvent(ThreadId, run.Id, stepId, nextAttempt)
@@ -743,7 +754,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                         catch (LlmProviderException error) when (result is null && !token.IsCancellationRequested
                             && error.IsResponseStreamInterrupted)
                         {
-                            bool hostedTools = hostedStarted || _hostedTools.Any(tool => tool is not LlmImageGenerationTool);
+                            bool hostedTools = hostedStarted || request.HostedTools.Any(tool => tool is not LlmImageGenerationTool);
                             run.UsageUnknown = true;
                             await writer.WriteAsync(new LlmAgentResponseRecoveryEvent(ThreadId, run.Id, stepId, null)
                             {
@@ -770,8 +781,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                     run.OverflowResent = true;
                     if (estimate is { } refused)
                         await _learned.ObserveRefusalAsync(_connectionId, request.ModelId, refused.Tokens, error.ReportedInputTokens,
-                            error.ReportedContextLimit, Model(request.ModelId)?.MaxContextTokens, token).ConfigureAwait(false);
-                    if (Limits(request.ModelId) is null)
+                            error.ReportedContextLimit, Model(current, request.ModelId)?.MaxContextTokens, token).ConfigureAwait(false);
+                    if (Limits(current, request.ModelId) is null)
                     {
                         await CompleteAsync(run, writer, LlmAgentCompletionReason.ProviderFailure, token, error.Message,
                             failure: ManagedFailure.Of(LlmAgentFailureKind.ProviderError, error));
@@ -800,7 +811,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 }
                 if (estimate is { IncludesProviderReport: false } observed && result.Usage?.InputTokens is int reported
                     && result.Usage.HostedToolCallCount is null or 0
-                    && Limits(request.ModelId) is { } window)
+                    && Limits(current, request.ModelId) is { } window)
                     _learned.ObserveReport(_connectionId, request.ModelId, observed.Tokens, reported, window.UsableWindow);
                 run.Iterations++;
                 AddUsage(run, result.Usage);
@@ -813,7 +824,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                     if (result.Status == LlmCompletionStatus.Incomplete
                         && result.ContinuationState is not null && result.ToolCalls.Count == 0)
                     {
-                        AppendAssistant(stepId, run, result);
+                        AppendAssistant(current, stepId, run, result);
                         await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text)
                         { Telemetry = result.Text.Length > 0 ? run.Telemetry?.Current : null }, token);
                     }
@@ -829,7 +840,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 }
                 if (result.Status == LlmCompletionStatus.Unknown && result.ToolCalls.Count > 0)
                 {
-                    AppendAssistant(stepId, run, result);
+                    AppendAssistant(current, stepId, run, result);
                     await writer.WriteAsync(new LlmAgentMessageCompletedEvent(ThreadId, run.Id, stepId, result.Text)
                         { Telemetry = result.Text.Length > 0 ? run.Telemetry?.Current : null }, token);
                     await CompleteAsync(run, writer, LlmAgentCompletionReason.Unknown, token);
@@ -837,10 +848,10 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 }
                 if (result.ToolCalls.Count > 0 && _options.ToolHandling == LlmAgentToolHandling.ReturnRequests)
                 {
-                    await ReturnRequestsAsync(run, stepId, result, writer, token);
+                    await ReturnRequestsAsync(current, run, stepId, result, writer, token);
                     return;
                 }
-                AppendAssistant(stepId, run, result);
+                AppendAssistant(current, stepId, run, result);
                 // Mixed calls retain actual completed results; interruption leaves the remaining tail unresolved.
                 if (result.ToolCalls.Count > 0)
                 {
@@ -907,14 +918,14 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         }
     }
 
-    private LlmAgentContextEntry AppendAssistant(string stepId, LiveRun run, LlmChatResult result)
+    private LlmAgentContextEntry AppendAssistant(LlmConnection current, string stepId, LiveRun run, LlmChatResult result)
     {
         var assistant = new LlmAgentContextEntry(stepId, run.Id, ManagedAgentContext.CopyMessage(new("assistant", result.Text)
         {
             ToolCalls = result.ToolCalls,
             ContinuationState = result.ContinuationState
         }));
-        ValidateCalls(result.ToolCalls);
+        ValidateCalls(current, result.ToolCalls);
         lock (_sync) { _context = Append(_context, assistant); }
         return assistant;
     }
@@ -1151,10 +1162,10 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     /// Ends the turn with the step's calls unrun (B7). The context keeps the assistant text only, so it stays at a
     /// settled boundary; each call is reported with its validation result.
     /// </summary>
-    private async Task ReturnRequestsAsync(LiveRun run, string stepId, LlmChatResult result,
+    private async Task ReturnRequestsAsync(LlmConnection current, LiveRun run, string stepId, LlmChatResult result,
         ChannelWriter<LlmAgentEvent> writer, CancellationToken token)
     {
-        ValidateCalls(result.ToolCalls);
+        ValidateCalls(current, result.ToolCalls);
         lock (_sync)
         {
             _context = Append(_context, new LlmAgentContextEntry(stepId, run.Id,
@@ -1200,8 +1211,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     /// The request one model step sends, normalized as the provider receives it. <paramref name="firstStep"/> applies
     /// the turn's tool choice; later steps use Auto, so a Required or Specific choice does not force every step.
     /// </summary>
-    private LlmChatRequest Request(LlmAgentContext context, LlmAgentTurnRequest turn, bool firstStep = true) =>
-        WithoutRefused(LlmRequestNormalizer.Normalize(_connection, new()
+    private LlmChatRequest Request(LlmConnection current, LlmAgentContext context, LlmAgentTurnRequest turn, bool firstStep = true) =>
+        WithoutRefused(LlmRequestNormalizer.Normalize(current, new()
         {
             ModelId = turn.ModelId!,
             UnboundContinuationState = LlmUnboundContinuationState.Omit,
@@ -1227,15 +1238,15 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 LlmAgentShellTool shell => shell.Tool,
                 _ => throw new NotSupportedException("Unknown agent tool definition.")
             }).ToArray(),
-            HostedTools = StepHostedTools(turn.ModelId!),
+            HostedTools = StepHostedTools(current, turn.ModelId!),
             MaxHostedTurns = _options.MaxHostedTurns,
             Resources = _callerServices?.Resources
-        }, _capabilities(turn.ModelId!)));
+        }, _capabilities(current, turn.ModelId!)));
 
     /// <summary>The caller's tools, with unoffered images dropped, followed by offered session tools of other kinds.</summary>
-    private IReadOnlyList<LlmHostedTool> StepHostedTools(string modelId)
+    private IReadOnlyList<LlmHostedTool> StepHostedTools(LlmConnection current, string modelId)
     {
-        IReadOnlySet<LlmHostedToolKind> offered = _capabilities(modelId).HostedTools;
+        IReadOnlySet<LlmHostedToolKind> offered = _capabilities(current, modelId).HostedTools;
         IReadOnlyList<LlmHostedTool> caller = HostedTools.WithoutUnoffered(_hostedTools, offered);
         return [.. caller, .. _sessionHostedTools.Where(tool => offered.Contains(tool.Kind)
             && !_hostedTools.Any(existing => existing.Kind == tool.Kind))];
@@ -1256,30 +1267,31 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     /// The running turn's next step request, the local estimate of its context and the status it gives, recorded as the
     /// latest status. Only the producer changes the context during a run, so the context does not change meanwhile.
     /// </summary>
-    private async Task<(LlmChatRequest Request, ContextEstimate? Estimate, LlmAgentContextStatus Status)> MeasureStepAsync(
+    private async Task<(LlmConnection Current, LlmChatRequest Request, ContextEstimate? Estimate, LlmAgentContextStatus Status)> MeasureStepAsync(
         LiveRun run, IReadOnlyDictionary<InferenceResourceReference, InferenceResourceDescriptor?> resources,
         CancellationToken token)
     {
+        LlmConnection current = await RefreshAsync(token).ConfigureAwait(false);
         LlmAgentContext context;
         LlmChatRequest request, measured;
         lock (_sync)
         {
             context = _context;
-            request = Request(context, run.Turn, firstStep: run.Iterations == 0);
-            measured = Request(context, run.Turn);
+            request = Request(current, context, run.Turn, firstStep: run.Iterations == 0);
+            measured = Request(current, context, run.Turn);
         }
-        ContextEstimate? estimate = await EstimateAsync(measured, resources, token).ConfigureAwait(false);
-        LlmAgentContextStatus status = Status(context, run.Turn, estimate);
+        ContextEstimate? estimate = await EstimateAsync(current, measured, resources, token).ConfigureAwait(false);
+        LlmAgentContextStatus status = Status(current, context, run.Turn, estimate);
         lock (_sync) { _latestStatus = status; }
-        return (request, estimate, status);
+        return (current, request, estimate, status);
     }
 
     /// <summary>The status of a request whose local estimate is <paramref name="estimate"/>, corrected with what the model taught.</summary>
-    private LlmAgentContextStatus Status(LlmAgentContext context, LlmAgentTurnRequest turn, ContextEstimate? estimate)
+    private LlmAgentContextStatus Status(LlmConnection current, LlmAgentContext context, LlmAgentTurnRequest turn, ContextEstimate? estimate)
     {
-        LlmAgentContextPolicy policy = ManagedAgentPolicy.Normalize(_execution, Model(turn.ModelId!)).ContextPolicy;
+        LlmAgentContextPolicy policy = ManagedAgentPolicy.Normalize(_execution, Model(current, turn.ModelId!)).ContextPolicy;
         return ManagedAgentPolicy.Status(turn.ModelId!, context.Revision, Corrected(estimate, turn.ModelId!), policy,
-            Model(turn.ModelId!), LearnedLimit(turn.ModelId!));
+            Model(current, turn.ModelId!), LearnedLimit(current, turn.ModelId!));
     }
 
     /// <summary>An estimate anchored on a provider report is already the provider's count; any other is corrected.</summary>
@@ -1289,16 +1301,16 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             : estimate;
 
     /// <summary>The model's limits under the one limit rule; null when no window is known.</summary>
-    private CompactionLimits? Limits(string modelId)
+    private CompactionLimits? Limits(LlmConnection current, string modelId)
     {
-        LlmModel? model = Model(modelId);
-        return CompactionLimits.For(model?.MaxContextTokens, LearnedLimit(modelId),
+        LlmModel? model = Model(current, modelId);
+        return CompactionLimits.For(model?.MaxContextTokens, LearnedLimit(current, modelId),
             model?.MaxOutputTokens, ManagedAgentPolicy.Normalize(_execution, model).ContextPolicy);
     }
 
     /// <summary>The learned limit under the one rule of <see cref="LearnedModelContext.ApplicableLimit"/>.</summary>
-    private long? LearnedLimit(string modelId) =>
-        _learned.ApplicableLimit(_connectionId, _connection, modelId, Model(modelId)?.MaxContextTokens);
+    private long? LearnedLimit(LlmConnection current, string modelId) =>
+        _learned.ApplicableLimit(_connectionId, current, modelId, Model(current, modelId)?.MaxContextTokens);
 
     /// <summary>
     /// Compacts the running turn's context, installs it as the next revision and reports it. Returns false when the turn
@@ -1306,13 +1318,14 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     /// </summary>
     private async Task<bool> CompactRunAsync(LiveRun run, ChannelWriter<LlmAgentEvent> writer, CancellationToken token)
     {
+        LlmConnection current = await RefreshAsync(token).ConfigureAwait(false);
         LlmAgentContext source;
         CompactionLimits? limits;
         HashSet<string> protectedIds;
         lock (_sync)
         {
             source = _context;
-            limits = Limits(run.Turn.ModelId!);
+            limits = Limits(current, run.Turn.ModelId!);
             protectedIds = ConversationCompactor.ProtectedEntries(source, run.Id, _tools);
         }
         if (limits is null) return true;
@@ -1330,7 +1343,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         try
         {
             string itemId = NewId();
-            return await ReportCompactionAsync(run, itemId, writer, () => CompactAsync(source,
+            return await ReportCompactionAsync(run, itemId, writer, () => CompactAsync(current, source,
                 run.Turn, run.Id, protectedIds, limits, Stage(run, itemId, writer), token), installUnchanged: false, token,
                 () => compacted = true).ConfigureAwait(false);
         }
@@ -1345,15 +1358,15 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     /// there, and its compacted entries replace every entry; a failed provider call compacts with the library compactor
     /// instead, as every other model does.
     /// </summary>
-    private async Task<CompactionResult> CompactAsync(LlmAgentContext source, LlmAgentTurnRequest turn, string currentTurnId,
+    private async Task<CompactionResult> CompactAsync(LlmConnection current, LlmAgentContext source, LlmAgentTurnRequest turn, string currentTurnId,
         IReadOnlySet<string> protectedIds, CompactionLimits limits, Func<string, CancellationToken, ValueTask> stage,
         CancellationToken token)
     {
-        if (ProviderCompaction(turn.ModelId!) is { } provider)
+        if (ProviderCompaction(current, turn.ModelId!) is { } provider)
         {
             try
             {
-                LlmAgentContext compacted = await provider.CompactAsync(_connection, Request(source, turn), token)
+                LlmAgentContext compacted = await provider.CompactAsync(current, Request(current, source, turn), token)
                     .ConfigureAwait(false);
                 return new(source with { Entries = compacted.Entries }, DroppedMessageCount: source.Entries.Count, Usage: null,
                     ShortenedToolOutputCount: 0, RemovedImageCount: 0);
@@ -1365,8 +1378,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     }
 
     /// <summary>The client's own compaction when its service compacts this model, otherwise null.</summary>
-    private ILlmProviderCompaction? ProviderCompaction(string modelId) =>
-        _providerCompaction is { } provider && provider.CompactsProviderSide(_connection, modelId) ? provider : null;
+    private ILlmProviderCompaction? ProviderCompaction(LlmConnection current, string modelId) =>
+        _providerCompaction is { } provider && provider.CompactsProviderSide(current, modelId) ? provider : null;
 
     /// <summary>
     /// Replaces the entries an opening left empty by omitting native compaction state with a summary of the transcript
@@ -1376,13 +1389,14 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     private async Task<bool> SummarizeOmittedAsync(LiveRun run, HashSet<string> emptied, ChannelWriter<LlmAgentEvent> writer,
         CancellationToken token)
     {
+        LlmConnection current = await RefreshAsync(token).ConfigureAwait(false);
         LlmAgentContext source;
         CompactionLimits? limits;
         bool hasTranscript;
         lock (_sync)
         {
             source = _context;
-            limits = Limits(run.Turn.ModelId!);
+            limits = Limits(current, run.Turn.ModelId!);
             hasTranscript = _callerServices?.Transcript is not null;
         }
         if (limits is null)
@@ -1481,6 +1495,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     /// </summary>
     private async ValueTask<long> MeasureForCompactionAsync(LlmAgentContext context, CancellationToken token)
     {
+        LlmConnection current = await RefreshAsync(token).ConfigureAwait(false);
         IInferenceResourceAccess? access;
         LlmAgentTurnRequest turn;
         InferenceResourceReference[] references;
@@ -1491,8 +1506,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             references = [.. ResourceReferences(context, turn)];
         }
         var resources = await ResolveResourcesAsync(access, references, token).ConfigureAwait(false);
-        ContextEstimate? estimate = Corrected(await EstimateAsync(Request(context, turn), resources, token).ConfigureAwait(false),
-            turn.ModelId!);
+        ContextEstimate? estimate = Corrected(
+            await EstimateAsync(current, Request(current, context, turn), resources, token).ConfigureAwait(false), turn.ModelId!);
         return estimate is { } known ? ManagedAgentPolicy.WithMargin(known).Tokens
             : throw new InvalidOperationException("The request size is unknown.");
     }
@@ -1528,10 +1543,11 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     /// <summary>The corrected size of a text sent as one user message.</summary>
     private async ValueTask<long?> EstimateTextAsync(string text, CancellationToken token)
     {
+        LlmConnection current = await RefreshAsync(token).ConfigureAwait(false);
         string modelId;
         lock (_sync) { modelId = _run?.Turn.ModelId ?? _options.ModelId; }
         // A text is part of a request, so it carries the rate but not the framing the whole request carries once.
-        return await EstimateAsync(new LlmChatRequest { ModelId = modelId, Messages = [new("user", text)] },
+        return await EstimateAsync(current, new LlmChatRequest { ModelId = modelId, Messages = [new("user", text)] },
             ResourceSizes.None, token).ConfigureAwait(false) is { } estimate
             ? estimate.IncludesProviderReport ? estimate.Tokens : _learned.CorrectText(_connectionId, modelId, estimate.Tokens)
             : null;
@@ -1548,19 +1564,30 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     /// input tokens and can count this request, so no margin is added; otherwise the adapter's estimate. A count failure
     /// fails the measure. The per-step loop and the compactor keep the estimate, so a model step sends no count.
     /// </summary>
-    private async ValueTask<ContextEstimate?> MeasureAsync(LlmChatRequest request,
+    private async ValueTask<ContextEstimate?> MeasureAsync(LlmConnection current, LlmChatRequest request,
         IReadOnlyDictionary<InferenceResourceReference, InferenceResourceDescriptor?> resources, CancellationToken token)
     {
         if (_estimator is ILlmInputTokenCounter counter
-            && await counter.CountInputTokensAsync(_connection, request, token).ConfigureAwait(false) is long tokens)
+            && await counter.CountInputTokensAsync(current, request, token).ConfigureAwait(false) is long tokens)
             return new ContextEstimate(tokens, IncludesProviderReport: true, EntirelyReported: true);
-        return await EstimateAsync(request, resources, token).ConfigureAwait(false);
+        return await EstimateAsync(current, request, resources, token).ConfigureAwait(false);
     }
 
     /// <summary>The adapter's estimate of <paramref name="request"/>; it may ask the model service to count text.</summary>
-    private ValueTask<ContextEstimate?> EstimateAsync(LlmChatRequest request,
+    private ValueTask<ContextEstimate?> EstimateAsync(LlmConnection current, LlmChatRequest request,
         IReadOnlyDictionary<InferenceResourceReference, InferenceResourceDescriptor?> resources, CancellationToken token) =>
-        _estimator.EstimateAsync(_connection, request, resources, token);
+        _estimator.EstimateAsync(current, request, resources, token);
+
+    /// <summary>
+    /// Reads the live connection for one request and records it as the last one read. The request passes the returned value
+    /// to every helper it calls, so no part of it reads <see cref="_connection"/>; the last request to finish its read wins.
+    /// </summary>
+    private async ValueTask<LlmConnection> RefreshAsync(CancellationToken token)
+    {
+        LlmConnection current = await _live(token).ConfigureAwait(false);
+        _connection = current;
+        return current;
+    }
 
     /// <summary>The caller-owned resources a request built from the context and turn sends.</summary>
     private static IEnumerable<InferenceResourceReference> ResourceReferences(LlmAgentContext context, LlmAgentTurnRequest turn) =>
@@ -1578,12 +1605,12 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         return resolved;
     }
 
-    private LlmAgentTurnRequest FreezeTurn(LlmAgentTurnRequest turn)
+    private LlmAgentTurnRequest FreezeTurn(LlmConnection current, LlmAgentTurnRequest turn)
     {
         ArgumentNullException.ThrowIfNull(turn);
         ArgumentNullException.ThrowIfNull(turn.Input);
         ArgumentNullException.ThrowIfNull(turn.Attachments);
-        var capabilities = _capabilities(turn.ModelId ?? _options.ModelId);
+        var capabilities = _capabilities(current, turn.ModelId ?? _options.ModelId);
         HostedTools.Validate(HostedTools.WithoutUnoffered(_hostedTools, capabilities.HostedTools),
             _options.MaxHostedTurns, capabilities.HostedTools);
         ClientTools.ValidateManagedOpening(_options with { ToolHandler = _toolHandler, CallerServices = _callerServices }, capabilities, _supportsResources);
@@ -1599,28 +1626,27 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     }
 
     private LlmAgentTurnRequest BaseTurn() => new() { Input = [], ModelId = _options.ModelId };
-    private LlmAgentCapabilities Capabilities
+    /// <summary>The agent capabilities of the running turn's model (or the session's) on <paramref name="connection"/>.</summary>
+    private LlmAgentCapabilities CapabilitiesFor(LlmConnection connection)
     {
-        get
+        string modelId = _run?.Turn.ModelId ?? _options.ModelId;
+        var capabilities = _capabilities(connection, modelId);
+        return ClientTools.ManagedCapabilities(capabilities) with
         {
-            string modelId = _run?.Turn.ModelId ?? _options.ModelId;
-            var capabilities = _capabilities(modelId);
-            return ClientTools.ManagedCapabilities(capabilities) with
-            {
-                HostedTools = capabilities.HostedTools,
-                SupportsSteeringAttachments = capabilities.Agent.SupportsSteering == InferenceSupport.Supported
-                    && (capabilities.SupportsPromptImages != InferenceSupport.Unsupported
-                        || capabilities.SupportsPromptDocuments != InferenceSupport.Unsupported)
-                    ? InferenceSupport.Supported : InferenceSupport.Unsupported,
-                CompactionSide = ProviderCompaction(modelId) is null ? LlmCompactionSide.Host : LlmCompactionSide.Provider
-            };
-        }
+            HostedTools = capabilities.HostedTools,
+            SupportsSteeringAttachments = capabilities.Agent.SupportsSteering == InferenceSupport.Supported
+                && (capabilities.SupportsPromptImages != InferenceSupport.Unsupported
+                    || capabilities.SupportsPromptDocuments != InferenceSupport.Unsupported)
+                ? InferenceSupport.Supported : InferenceSupport.Unsupported,
+            CompactionSide = ProviderCompaction(connection, modelId) is null ? LlmCompactionSide.Host : LlmCompactionSide.Provider
+        };
     }
     private static void RequireCapability(InferenceSupport supported)
     {
         if (supported == InferenceSupport.Unsupported) { throw new NotSupportedException("The selected connection disables this agent operation."); }
     }
-    private LlmModel? Model(string id) => _models.FirstOrDefault(model => model.Id == id);
+    private static LlmModel? Model(LlmConnection current, string id) =>
+        (current.Catalog ?? []).FirstOrDefault(model => model.Id == id);
     /// <summary>A turn's input as one user message: the text the context and the transcript record.</summary>
     internal static LlmChatMessage UserMessage(LlmAgentTurnRequest turn) => new("user", TextContent(turn.Input)) { Attachments = turn.Attachments };
     /// <summary>The input as message text; an image URL becomes the text <c>[Image: {url}]</c>.</summary>
@@ -1675,7 +1701,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     {
         if (_context.Revision != revision) { throw new InvalidOperationException("The context revision is stale."); }
     }
-    private void ValidateCalls(IReadOnlyList<LlmClientToolCall> returnedCalls)
+    private void ValidateCalls(LlmConnection current, IReadOnlyList<LlmClientToolCall> returnedCalls)
     {
         var ids = _context.Entries.SelectMany(entry => entry.Message.ToolCalls)
             .Select(call => call.Id).ToHashSet(StringComparer.Ordinal);
@@ -1687,7 +1713,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             }
             if (call is LlmShellCall)
             {
-                if (!_options.Tools.Any(tool => tool is LlmAgentShellTool) || (Capabilities.SupportsShellTools == InferenceSupport.Unsupported))
+                if (!_options.Tools.Any(tool => tool is LlmAgentShellTool) || (CapabilitiesFor(current).SupportsShellTools == InferenceSupport.Unsupported))
                     throw new NotSupportedException("The session does not declare shell tools.");
             }
             else if (call is LlmToolCall function)

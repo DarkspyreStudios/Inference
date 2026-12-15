@@ -1390,7 +1390,7 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
                 ModelId = settings.ModelId,
                 Runtime = new() { WorkingDirectory = string.Empty, Policy = new LlmAgentHostRuntimePolicy { Sandbox = LlmAgentSandboxMode.ReadOnly } },
                 ToolHandler = (_, _) => throw new NotSupportedException("Setup tests grant no host tools.")
-            }, token).ConfigureAwait(false);
+            }, _ => Task.FromResult(settings.CurrentConnection()), token).ConfigureAwait(false);
             Fence(token);
             completed = false;
             await foreach (LlmAgentEvent item in session.RunTurnAsync(new()

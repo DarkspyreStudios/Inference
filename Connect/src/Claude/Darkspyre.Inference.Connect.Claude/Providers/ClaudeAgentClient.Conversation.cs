@@ -67,6 +67,8 @@ internal sealed partial class ClaudeAgentClient
         private readonly ClaudeAgentClient _owner;
         private readonly string _connectionId;
         private readonly LlmConnection _connection;
+        // Handed to each CLI session this conversation opens, so the session reads the live connection at each turn.
+        private readonly LiveConnection _live;
         private readonly string _workingDirectory;
         private readonly bool _ephemeral;
         // The thread id a resume names; the first CLI session opens under it.
@@ -94,13 +96,14 @@ internal sealed partial class ClaudeAgentClient
         private ActiveTurn? _turn;
         private Task? _retirement;
 
-        internal ClaudeConversation(ClaudeAgentClient owner, string connectionId, LlmConnection connection,
+        internal ClaudeConversation(ClaudeAgentClient owner, string connectionId, LlmConnection connection, LiveConnection live,
             LlmAgentSessionOptions options, string workingDirectory, bool ephemeral, LlmAgentContext history, string? resumeThreadId)
         {
             _resumeThreadId = resumeThreadId;
             _owner = owner;
             _connectionId = connectionId;
             _connection = connection;
+            _live = live;
             _workingDirectory = workingDirectory;
             _ephemeral = ephemeral;
             _toolHandler = options.ToolHandler;
@@ -614,7 +617,7 @@ internal sealed partial class ClaudeAgentClient
         {
             int generation;
             lock (_sync) { generation = ++_nextGeneration; }
-            ClaudeAgentSession session = await _owner.OpenInnerAsync(_connectionId, _connection, _options, _workingDirectory,
+            ClaudeAgentSession session = await _owner.OpenInnerAsync(_connectionId, _connection, _live, _options, _workingDirectory,
                 _ephemeral, opening, identity, item => Record(generation, item), (steerId, started) => SteerSettled(generation, steerId, started),
                 token => BeforeResultsAsync(generation, token),
                 cancellationToken);
