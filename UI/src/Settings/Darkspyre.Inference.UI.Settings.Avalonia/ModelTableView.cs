@@ -8,8 +8,9 @@ using Avalonia.Threading;
 namespace Darkspyre.Inference.UI.Settings.Avalonia;
 
 /// <summary>
-/// A connection's models as one table: a Default checkbox, an On switch and the context-limit and thinking-cap
-/// dropdowns of every row, with Turn all on and off, Refresh list and a filter. Rows are keyed by model id; a row's
+/// A connection's models as one table: a Default checkbox, an On switch, the context-limit and thinking-cap
+/// dropdowns and an Advanced button of every row, with Turn all on and off, Refresh list and a filter. The Advanced
+/// button opens a <see cref="ModelAdvancedSheet"/> over the table. Rows are keyed by model id; a row's
 /// controls are created once and updated in place, and the rows are rebuilt only when the sequence of model ids
 /// changes. The table reads no model list on its own: the editor loads it when attached, and Refresh list asks for a
 /// fresh one.
@@ -26,6 +27,9 @@ internal sealed class ModelTableView : UserControl
     private SetupModelTableField field;
     private readonly WrapPanel heading = new() { ItemSpacing = 12, LineSpacing = 6 };
     private readonly TextBox filter;
+    private readonly StackPanel layout = new() { Spacing = 12 };
+    private readonly Grid root = new();
+    private readonly ModelAdvancedSheet sheet;
     private readonly StackPanel headerHost = new();
     private readonly StackPanel rowsPanel = new() { Spacing = 4 };
     private readonly TextBlock status;
@@ -68,13 +72,16 @@ internal sealed class ModelTableView : UserControl
         this.filter = new TextBox { PlaceholderText = "Filter models" };
         global::Avalonia.Automation.AutomationProperties.SetName(this.filter, "Filter models");
         this.filter.TextChanged += (_, _) => this.ApplyFilter();
-        StackPanel layout = new() { Spacing = 12 };
-        layout.Classes.Add("inference-settings-model-table");
-        layout.Children.Add(this.heading);
-        layout.Children.Add(this.filter);
-        layout.Children.Add(this.headerHost);
-        layout.Children.Add(this.rowsPanel);
-        this.Content = layout;
+        this.layout.Classes.Add("inference-settings-model-table");
+        this.layout.Children.Add(this.heading);
+        this.layout.Children.Add(this.filter);
+        this.layout.Children.Add(this.headerHost);
+        this.layout.Children.Add(this.rowsPanel);
+        // The sheet shares the table's cell, so it covers the table and the cell grows to hold it. While it is open the table behind it is unreachable.
+        this.sheet = new ModelAdvancedSheet(field, apply, open => this.layout.IsEnabled = !open);
+        this.root.Children.Add(this.layout);
+        this.root.Children.Add(this.sheet);
+        this.Content = this.root;
         this.columnShape = this.Shape();
         this.BuildHeader();
         this.RebuildRows();
@@ -87,6 +94,7 @@ internal sealed class ModelTableView : UserControl
     {
         this.field = current;
         this.unavailable = isUnavailable;
+        this.sheet.Update(current, isUnavailable);
         if (this.Shape() != this.columnShape)
         {
             this.columnShape = this.Shape();
@@ -113,6 +121,7 @@ internal sealed class ModelTableView : UserControl
     {
         if (this.released) return;
         this.released = true;
+        this.sheet.Close();
         this.lifetime.Cancel();
         this.switchCancellation?.Cancel();
     }
@@ -121,7 +130,7 @@ internal sealed class ModelTableView : UserControl
         + (this.field.ShowsContextLimit ? "Context" : string.Empty)
         + (this.field.ShowsThinkingCap ? "Thinking" : string.Empty);
 
-    // One column per shown kind: the Default checkbox, the model name, then the On switch and the two dropdowns as shown.
+    // One column per shown kind: the Default checkbox, the model name, then the On switch and the two dropdowns as shown, and the Advanced button.
     private List<(string Heading, GridLength Width)> Columns =>
     [
         ("Default", GridLength.Auto),
@@ -129,6 +138,7 @@ internal sealed class ModelTableView : UserControl
         .. this.switches is null ? [] : new[] { ("On", GridLength.Auto) },
         .. this.field.ShowsContextLimit ? new[] { ("Context limit", GridLength.Auto) } : [],
         .. this.field.ShowsThinkingCap ? new[] { ("Thinking cap", GridLength.Auto) } : [],
+        ("Advanced", GridLength.Auto),
     ];
 
     private void BuildHeader()
@@ -169,12 +179,20 @@ internal sealed class ModelTableView : UserControl
         ComboBox? context = this.field.ShowsContextLimit ? new ComboBox { MinWidth = 148, VerticalAlignment = VerticalAlignment.Center } : null;
         if (context is not null) Grid.SetColumn(context, column++);
         ComboBox? thinking = this.field.ShowsThinkingCap ? new ComboBox { MinWidth = 148, VerticalAlignment = VerticalAlignment.Center } : null;
-        if (thinking is not null) Grid.SetColumn(thinking, column);
+        if (thinking is not null) Grid.SetColumn(thinking, column++);
+        Button advanced = InferenceSettingsEditor.Button("Advanced…", "ghost", () =>
+        {
+            this.OpenAdvanced(model.ModelId);
+            return Task.CompletedTask;
+        });
+        advanced.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(advanced, column);
         line.Children.Add(defaultBox);
         line.Children.Add(nameColumn);
         if (toggle is not null) line.Children.Add(toggle);
         if (context is not null) line.Children.Add(context);
         if (thinking is not null) line.Children.Add(thinking);
+        line.Children.Add(advanced);
         string modelId = model.ModelId;
         global::Avalonia.Automation.AutomationProperties.SetName(defaultBox, model.DisplayName + " default");
         defaultBox.IsCheckedChanged += (_, _) => this.OnDefaultChanged(modelId, defaultBox);
@@ -188,7 +206,7 @@ internal sealed class ModelTableView : UserControl
         }
         if (context is not null) this.WireLimitChoices(context, modelId, context: true);
         if (thinking is not null) this.WireLimitChoices(thinking, modelId, context: false);
-        ModelRowView row = new() { ModelId = modelId, Line = line, Default = defaultBox, Name = name, NotListed = notListed, Toggle = toggle, Context = context, Thinking = thinking };
+        ModelRowView row = new() { ModelId = modelId, Line = line, Default = defaultBox, Name = name, NotListed = notListed, Toggle = toggle, Context = context, Thinking = thinking, Advanced = advanced };
         this.UpdateRow(row, model);
         return row;
     }
@@ -203,6 +221,7 @@ internal sealed class ModelTableView : UserControl
             row.Default.IsChecked = model.IsDefault;
             global::Avalonia.Automation.AutomationProperties.SetName(row.Default, model.DisplayName + " default");
             if (row.Toggle is not null) global::Avalonia.Automation.AutomationProperties.SetName(row.Toggle, model.DisplayName);
+            global::Avalonia.Automation.AutomationProperties.SetName(row.Advanced, model.DisplayName + " advanced settings");
             this.UpdateLimitChoices(row.Context, model.ContextLimit, "Context limit");
             this.UpdateLimitChoices(row.Thinking, model.ThinkingCap, "Thinking cap");
             this.ApplySwitchState(row);
@@ -251,8 +270,15 @@ internal sealed class ModelTableView : UserControl
     private async Task SetLimitAsync(string modelId, bool context, long? value)
     {
         if (this.unavailable || this.released) return;
-        SetupEditResult result = context ? this.field.SetContextLimit(modelId, value) : this.field.SetThinkingCap(modelId, value);
+        SetupEditResult result = this.field.SetValue(modelId, context ? SetupModelValue.ContextLength : SetupModelValue.ThinkingCap, value);
         await this.apply(result);
+    }
+
+    // Opens the sheet of the model at the height of its row, so it appears where the person pressed.
+    private void OpenAdvanced(string modelId)
+    {
+        if (this.released || !this.rows.TryGetValue(modelId, out ModelRowView? row)) return;
+        this.sheet.Open(modelId, global::Avalonia.VisualExtensions.TranslatePoint(row.Line, new global::Avalonia.Point(0, 0), this.root)?.Y ?? 0);
     }
 
     private void OnDefaultChanged(string modelId, CheckBox box)
@@ -410,5 +436,6 @@ internal sealed class ModelTableView : UserControl
         internal required ToggleSwitch? Toggle { get; init; }
         internal required ComboBox? Context { get; init; }
         internal required ComboBox? Thinking { get; init; }
+        internal required Button Advanced { get; init; }
     }
 }

@@ -39,6 +39,29 @@
     <Setter Property="Opacity" Value="0.5" />
   </Style>
 
+  <!-- The Advanced sheet of a model row: a scrim over the table and a card that follows the host's surface tokens. -->
+  <Style Selector="Grid.inference-settings-sheet-scrim">
+    <Setter Property="Background" Value="#66000000" />
+  </Style>
+  <Style Selector="Border.inference-settings-sheet">
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+    <Setter Property="MinWidth" Value="320" />
+    <Setter Property="MaxWidth" Value="640" />
+    <Setter Property="Padding" Value="20" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource color-border.brush}" />
+    <Setter Property="Background" Value="{DynamicResource color-popover.brush}" />
+    <Setter Property="CornerRadius" Value="{DynamicResource radius-lg}" />
+  </Style>
+  <Style Selector="TextBlock.inference-settings-sheet-title">
+    <Setter Property="FontSize" Value="18" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="TextBlock.inference-settings-sheet-section">
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+
   <!-- Status, tag and checklist chips: success, warning or neutral. -->
   <Style Selector="ContentControl.inference-settings-chip">
     <Setter Property="Background" Value="{DynamicResource color-muted.brush}" />

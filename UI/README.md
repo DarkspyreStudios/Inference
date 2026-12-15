@@ -129,9 +129,21 @@ field ids, never the busy state, so typed input and focus survive a redraw and a
 Each block's actions show at the block's end and run as in the step layout.
 
 The models block holds one `SetupModelTableField`: the connection's models as rows with a Default checkbox, the model,
-an On toggle and Context limit and Thinking cap dropdowns, with Turn all on, Turn all off, Refresh list and a filter.
-Rows are keyed by model id; a row's controls are created once and updated in place, and the row order rebuilds only when
-the set of ids changes. The table reads the model list once when the form opens and again only on Refresh list.
+an On toggle, Context limit and Thinking cap dropdowns and an Advanced… button, with Turn all on, Turn all off, Refresh
+list and a filter. Rows are keyed by model id; a row's controls are created once and updated in place, and the row order
+rebuilds only when the set of ids changes. The table reads the model list once when the form opens and again only on
+Refresh list. The dropdowns apply through `SetupModelTableField.SetValue`.
+
+Advanced… opens a sheet over the table, at the row, for that model. The Avalonia editor draws it itself
+(`ModelAdvancedSheet`: a scrim and a card), because the UI.Settings packages never reference an application's `Sheet`; it
+closes with Done, the close button, Escape or a click on the scrim, and the table behind it is unreachable while it is
+open. The sheet holds the six kept request values (temperature, top_p, top_k, presence and frequency penalty, maximum
+output tokens) as number boxes, the support switches as Default, Supported or Unsupported dropdowns, and the reasoning
+levels as checkboxes with "Use the model's levels". Every edit applies to the draft as it is made, through `SetValue`,
+`SetSwitch` or `SetReasoningLevels`, so the editor's unsaved-change state follows it. A number applies when its box loses
+focus or Enter is pressed; an empty box keeps no value; a value the field refuses shows its message under the box, and
+the sheet stays open until the box is corrected. Unticking "Use the model's levels" stores an empty set, so the model
+offers no level until one is ticked. The sheet redraws from each table redraw and closes when its row leaves the table.
 
 The form layout adds four members to the editor:
 
