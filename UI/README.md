@@ -139,7 +139,8 @@ title, content, token)`, titled "Advanced: <model>". The host owns the layered s
 scrolling and every way to close it; the editor draws no overlay of its own, and the call returns when the person closes
 the sheet. The panel holds the six kept request values (temperature, top_p, top_k, presence and frequency penalty,
 maximum output tokens) as number boxes, the support switches as Default, Supported or Unsupported dropdowns, and the
-reasoning levels as checkboxes with "Use the model's levels". Every edit applies to the draft as it is made, through
+reasoning levels as checkboxes with "Use the model's levels". A row whose `Switches` are empty offers no capability
+controls, so its panel shows only the number cells; a null `ReasoningLevels` still means the catalog's levels. Every edit applies to the draft as it is made, through
 `SetValue`, `SetSwitch` or `SetReasoningLevels`, and the result goes to the editor like a dropdown's, so the unsaved-change
 state follows it. A number applies on each change when it parses; an empty box keeps no value. A value the field refuses,
 or text that is no number, shows its message under the box and stays in the table, not in the sheet: the table keeps the

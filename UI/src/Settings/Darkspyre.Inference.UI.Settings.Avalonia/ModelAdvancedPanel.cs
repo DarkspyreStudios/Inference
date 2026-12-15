@@ -9,6 +9,7 @@ namespace Darkspyre.Inference.UI.Settings.Avalonia;
 /// <summary>
 /// The content of one model row's Advanced sheet: the six kept request values as number boxes, the support switches as
 /// Default, Supported or Unsupported dropdowns and the reasoning levels as checkboxes with "Use the model's levels".
+/// A row whose Switches are empty offers no capability controls: its panel shows only the number cells.
 /// The control is plain content; the host's layered surface (<see cref="IAvaloniaSettingsInteractionHost.ShowSheetAsync"/>)
 /// supplies the title, scrolling and every way to close it. Every edit is applied to the field as it is made, like the row's
 /// own dropdowns, so the editor's unsaved-change state follows it. A number applies on each change when it parses; a value
@@ -72,6 +73,8 @@ internal sealed class ModelAdvancedPanel : UserControl
     private static readonly SetupSupport[] SupportChoices = [SetupSupport.Default, SetupSupport.Supported, SetupSupport.Unsupported];
 
     private readonly ModelTableView owner;
+    private readonly StackPanel switchesSection;
+    private readonly StackPanel levelsSection;
     private readonly TextBlock status = SetupFieldInput.Text(string.Empty, "inference-settings-field-error");
     private readonly Dictionary<SetupModelValue, NumberEntry> numbers = [];
     private readonly Dictionary<string, ComboBox> switchBoxes = new(StringComparer.Ordinal);
@@ -97,8 +100,10 @@ internal sealed class ModelAdvancedPanel : UserControl
         StackPanel body = new() { Spacing = 16, MinWidth = 320 };
         body.Children.Add(SetupFieldInput.Text("Each change applies to the connection's draft; Save keeps it.", "inference-settings-help"));
         body.Children.Add(this.BuildNumbers());
-        body.Children.Add(this.BuildSwitches());
-        body.Children.Add(this.BuildLevels());
+        this.switchesSection = this.BuildSwitches();
+        this.levelsSection = this.BuildLevels();
+        body.Children.Add(this.switchesSection);
+        body.Children.Add(this.levelsSection);
         body.Children.Add(this.status);
         this.SetError(null);
         this.Content = body;
@@ -181,6 +186,11 @@ internal sealed class ModelAdvancedPanel : UserControl
         // A row that left the table keeps the last values on screen, unavailable.
         ((Control)this.Content!).IsEnabled = row is not null;
         if (row is null) return;
+        // A row with no switches offers no capability controls, so neither the switches nor the reasoning levels show.
+        // A null ReasoningLevels still means the catalog's levels; it never decides what is offered.
+        bool offersCapabilities = row.Switches.Count > 0;
+        this.switchesSection.IsVisible = offersCapabilities;
+        this.levelsSection.IsVisible = offersCapabilities;
         this.displayName = row.DisplayName;
         global::Avalonia.Automation.AutomationProperties.SetName(this, "Advanced settings of " + row.DisplayName);
         this.syncing = true;
