@@ -26,7 +26,7 @@ override choices distinguish Default (inherit) from Unknown, Enabled (Supported)
 
 The host supplies `IInferenceSettingsInteractionHost` to authorize declared side effects, run provider actions through
 `ExecuteAsync(manager, settings, action, progress, token)`, open the browser and show a folder. The Avalonia editor
-takes `IAvaloniaSettingsInteractionHost`, which adds the window's clipboard. An editor does not own the settings, the
+takes `IAvaloniaSettingsInteractionHost`, which adds the window's clipboard and its layered sheet. An editor does not own the settings, the
 manager, or any engine behind it.
 
 ## Blazor editor
@@ -129,9 +129,23 @@ field ids, never the busy state, so typed input and focus survive a redraw and a
 Each block's actions show at the block's end and run as in the step layout.
 
 The models block holds one `SetupModelTableField`: the connection's models as rows with a Default checkbox, the model,
-an On toggle and Context limit and Thinking cap dropdowns, with Turn all on, Turn all off, Refresh list and a filter.
-Rows are keyed by model id; a row's controls are created once and updated in place, and the row order rebuilds only when
-the set of ids changes. The table reads the model list once when the form opens and again only on Refresh list.
+an On toggle, Context limit and Thinking cap dropdowns and an Advanced… button, with Turn all on, Turn all off, Refresh
+list and a filter. Rows are keyed by model id; a row's controls are created once and updated in place, and the row order
+rebuilds only when the set of ids changes. The table reads the model list once when the form opens and again only on
+Refresh list. The dropdowns apply through `SetupModelTableField.SetValue`.
+
+Advanced… shows a plain `ModelAdvancedPanel` control through `IAvaloniaSettingsInteractionHost.ShowSheetAsync(source,
+title, content, token)`, titled "Advanced: <model>". The host owns the layered surface (a Sheet in the app), its
+scrolling and every way to close it; the editor draws no overlay of its own, and the call returns when the person closes
+the sheet. The panel holds the six kept request values (temperature, top_p, top_k, presence and frequency penalty,
+maximum output tokens) as number boxes, the support switches as Default, Supported or Unsupported dropdowns, and the
+reasoning levels as checkboxes with "Use the model's levels". Every edit applies to the draft as it is made, through
+`SetValue`, `SetSwitch` or `SetReasoningLevels`, and the result goes to the editor like a dropdown's, so the unsaved-change
+state follows it. A number applies on each change when it parses; an empty box keeps no value. A value the field refuses,
+or text that is no number, shows its message under the box and reaches the editor as a refused edit, so Save stays
+unavailable until the box is corrected. Unticking "Use the model's levels" stores an empty set, so the model offers no
+level until one is ticked. The panel redraws from each table redraw, and its controls become unavailable while the table
+is, or when the row has left the table.
 
 The form layout adds four members to the editor:
 

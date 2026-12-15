@@ -39,6 +39,11 @@
     <Setter Property="Opacity" Value="0.5" />
   </Style>
 
+  <!-- The Advanced sheet's section headings. -->
+  <Style Selector="TextBlock.inference-settings-sheet-section">
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+
   <!-- Status, tag and checklist chips: success, warning or neutral. -->
   <Style Selector="ContentControl.inference-settings-chip">
     <Setter Property="Background" Value="{DynamicResource color-muted.brush}" />
