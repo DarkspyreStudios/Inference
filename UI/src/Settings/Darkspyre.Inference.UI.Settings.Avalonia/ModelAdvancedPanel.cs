@@ -147,7 +147,7 @@ internal sealed class ModelAdvancedPanel : UserControl
             box.SelectionChanged += async (_, _) =>
             {
                 if (this.syncing || this.unavailable || box.SelectedItem is not SetupSupport picked) return;
-                await this.owner.EditCellAsync(this.modelId, ModelTableView.SwitchKey(switchName), picked.ToString(), null,
+                await this.owner.EditCellAsync(this.modelId, ModelTableView.SwitchKey(switchName), string.Empty,
                     this.displayName + " " + label + " support", this.field.SetSwitch(this.modelId, switchName, picked));
             };
             this.switchBoxes[name] = box;
@@ -223,18 +223,25 @@ internal sealed class ModelAdvancedPanel : UserControl
             foreach ((string name, string label) in Switches)
             {
                 ComboBox box = this.switchBoxes[name];
-                // A choice the field refused stays selected with its message; choosing another, or the stored one, is a new edit.
+                // A refused choice shows the stored value as the placeholder, with nothing selected and the message in the status,
+                // so choosing the stored value or another is a selection change that clears it.
+                SetupSupport stored = row.Switches.TryGetValue(name, out SetupSupport support) ? support : SetupSupport.Default;
                 if (this.owner.PendingFor(this.modelId, ModelTableView.SwitchKey(name)) is { } refusedSwitch)
                 {
-                    box.SelectedItem = Enum.Parse<SetupSupport>(refusedSwitch.Text);
+                    box.SelectedItem = null;
+                    box.PlaceholderText = stored.ToString();
                     messages.Add(label + ": " + refusedSwitch.Message);
                 }
-                else box.SelectedItem = row.Switches.TryGetValue(name, out SetupSupport support) ? support : SetupSupport.Default;
+                else
+                {
+                    box.PlaceholderText = null;
+                    box.SelectedItem = stored;
+                }
                 box.IsEnabled = !this.unavailable;
                 global::Avalonia.Automation.AutomationProperties.SetName(box, this.displayName + " " + label + " support");
             }
             ModelTableView.PendingCell? refusedLevels = this.owner.PendingFor(this.modelId, ModelTableView.LevelsKey);
-            IReadOnlyList<string>? shownLevels = refusedLevels is null ? row.ReasoningLevels : refusedLevels.Levels;
+            IReadOnlyList<string>? shownLevels = row.ReasoningLevels;
             if (refusedLevels is not null) messages.Add("Reasoning levels: " + refusedLevels.Message);
             bool catalog = shownLevels is null;
             this.useCatalogLevels.IsChecked = catalog;
@@ -252,9 +259,9 @@ internal sealed class ModelAdvancedPanel : UserControl
         this.SetError(messages.Count == 0 ? null : string.Join("\n", messages));
     }
 
-    // Sends the levels to the field; the table keeps a refused set, so the boxes keep it with the message.
+    // Sends the levels to the field; the table keeps a refused set, and the boxes keep showing the stored levels with the message.
     private async Task EditLevelsAsync(IReadOnlyList<string>? levels) =>
-        await this.owner.EditCellAsync(this.modelId, ModelTableView.LevelsKey, string.Empty, levels, this.displayName + " reasoning levels",
+        await this.owner.EditCellAsync(this.modelId, ModelTableView.LevelsKey, string.Empty, this.displayName + " reasoning levels",
             this.field.SetReasoningLevels(this.modelId, levels));
 
     // Applies a number box's text: empty keeps no value, otherwise the field validates the range. A refusal, and text that is
@@ -272,7 +279,7 @@ internal sealed class ModelAdvancedPanel : UserControl
             {
                 string message = whole ? "Enter a whole number." : "Enter a number.";
                 entry.Refuse(message);
-                await this.owner.EditCellAsync(this.modelId, ModelTableView.CellKey(name), text, null, this.Subject(name),
+                await this.owner.EditCellAsync(this.modelId, ModelTableView.CellKey(name), text, this.Subject(name),
                     new SetupEditResult(SetupEditState.Invalid, [new SetupIssue("input-invalid", message, this.field.Description.Id)]));
                 return;
             }
@@ -281,7 +288,7 @@ internal sealed class ModelAdvancedPanel : UserControl
         SetupEditResult result = this.field.SetValue(this.modelId, name, value);
         if (result.State != SetupEditState.Applied) entry.Refuse(Message(result));
         else entry.Accept(text);
-        await this.owner.EditCellAsync(this.modelId, ModelTableView.CellKey(name), text, null, this.Subject(name), result);
+        await this.owner.EditCellAsync(this.modelId, ModelTableView.CellKey(name), text, this.Subject(name), result);
     }
 
     // The model and cell an issue names, as the editor shows it.

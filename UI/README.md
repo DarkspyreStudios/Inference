@@ -144,11 +144,14 @@ controls, so its panel shows only the number cells; a null `ReasoningLevels` sti
 `SetValue`, `SetSwitch` or `SetReasoningLevels`, and the result goes to the editor like a dropdown's, so the unsaved-change
 state follows it. A number applies on each change when it parses; an empty box keeps no value. A value the field refuses,
 or text that is no number, shows its message and stays in the table, not in the sheet. The same holds for a refused
-context-limit or thinking-cap dropdown, support switch or level set: the table keeps the attempted choice per model and
-cell, shows it again with its message when the sheet opens again, and reports every held cell as pending input on the
-models field's one entry in the editor's input state, with each cell's own issue. Save stays unavailable while any cell
-is held, and the row's Advanced button is marked. Only an accepted edit of a cell removes it: a valid value, the stored
-choice or another valid one, or an emptied box; every other held cell stays. A model that leaves the field while it holds
+context-limit or thinking-cap dropdown, support switch, level set or Default choice: the table keeps the refusal per
+model and cell, and its control keeps showing the stored value (a dropdown shows it as its placeholder with nothing
+selected, so choosing the stored value is a selection change; a click on the stored default accepts it again), with the
+message shown when the sheet opens again. Every held cell is reported as pending input on the models field's one entry
+in the editor's input state, with each cell's own issue. Save stays unavailable while any cell is held, and the row's
+Advanced button is marked. Only an accepted edit of a cell removes it: a valid value, the stored choice or another valid
+one, or an emptied box; every other held cell stays. An accepted Default clears every refused Default, since they are one
+choice. A model that leaves the field while it holds
 a cell stays as an unlisted row, from its last values, so its sheet can reopen with the retained choices and messages. The
 row goes once no cell is held and its sheet is closed, or when the field lists the model again. The input state also
 covers the fields of the edit form, not only the steps'. Unticking "Use the model's levels" stores an empty set, so the
