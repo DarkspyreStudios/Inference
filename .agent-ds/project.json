@@ -12,6 +12,15 @@
       "commands": [
         { "command": "/bin/bash ../agent-ds/scripts/workspace-env.sh bash ./deploy-major.sh" }
       ]
+    },
+    {
+      "name": "deploy minor",
+      "os": ["macos", "linux"],
+      "reserved": true,
+      "description": "Prepare, verify and tag the minor family release through the existing deployment script; no Publish dispatch",
+      "commands": [
+        { "command": "/bin/bash ../agent-ds/scripts/workspace-env.sh bash ./deploy-minor.sh" }
+      ]
     }
   ]
 }
