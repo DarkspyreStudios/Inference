@@ -17,7 +17,8 @@ internal sealed class ManagedLlmAgentClient<TClient>(TClient client, LlmProvider
         client.DescribeRequestSettings(connection, modelId);
 
     public async Task<ILlmAgentSession> StartSessionAsync(
-        string connectionId, LlmConnection connection, LlmAgentSessionOptions options, CancellationToken cancellationToken = default)
+        string connectionId, LlmConnection connection, LlmAgentSessionOptions options, LiveConnection live,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         using var opening = providers.EnterManagedOpening(cancellationToken);
@@ -46,7 +47,7 @@ internal sealed class ManagedLlmAgentClient<TClient>(TClient client, LlmProvider
         string scope = ProviderContinuationStateCodec.Scope(connection);
         return await ManagedAgentSession.CreateAsync(connectionId, connection, options, connection.Catalog ?? [], client,
             (request, token) => providers.StreamAgentAsync(connectionId, request, scope, token),
-            model => client.GetCapabilities(connection, model), learned, openingFence: Fence,
+            (current, model) => client.GetCapabilities(current, model), live, learned, openingFence: Fence,
             providerCompaction: client as ILlmProviderCompaction, retryPolicy: client as ILlmStepRetryPolicy,
             sessionHostedTools: client as ILlmSessionHostedTools, cancellationToken: opening.Token).ConfigureAwait(false);
     }
