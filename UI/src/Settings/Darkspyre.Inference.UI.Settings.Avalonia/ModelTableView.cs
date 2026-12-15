@@ -10,7 +10,10 @@ namespace Darkspyre.Inference.UI.Settings.Avalonia;
 /// <summary>
 /// A connection's models as one table: a Default checkbox, an On switch, the context-limit and thinking-cap
 /// dropdowns and an Advanced button of every row, with Turn all on and off, Refresh list and a filter. The Advanced
-/// button shows a <see cref="ModelAdvancedPanel"/> in the host's sheet. Rows are keyed by model id; a row's
+/// button shows a <see cref="ModelAdvancedPanel"/> in the host's sheet. The table owns the unapplied text of the panel's
+/// number cells, keyed by model and cell, so it survives the sheet closing and returns when the sheet opens again; every
+/// such cell is reported to the editor as pending input on the table's own field, which blocks Save, and its row's
+/// Advanced button is marked. Rows are keyed by model id; a row's
 /// controls are created once and updated in place, and the rows are rebuilt only when the sequence of model ids
 /// changes. The table reads no model list on its own: the editor loads it when attached, and Refresh list asks for a
 /// fresh one.
@@ -24,7 +27,8 @@ internal sealed class ModelTableView : UserControl
     private readonly ModelSwitches? switches;
     private readonly Action<SetupNotice>? notice;
     private readonly Func<SetupEditResult, Task> edited;
-    private readonly Func<SetupEditResult, Task> apply;
+    private readonly Func<SetupEditorInputState.Input> input;
+    private readonly Dictionary<(string ModelId, SetupModelValue Cell), PendingCell> pending = [];
     private SetupModelTableField field;
     private ModelAdvancedPanel? advanced;
     private readonly WrapPanel heading = new() { ItemSpacing = 12, LineSpacing = 6 };
@@ -49,7 +53,7 @@ internal sealed class ModelTableView : UserControl
     private bool released;
 
     internal ModelTableView(SetupModelTableField field, InferenceSettings settings, IInferenceSettingsManager manager,
-        IAvaloniaSettingsInteractionHost host, ModelSwitches? switches, Action<SetupNotice>? notice, Func<SetupEditResult, Task> edited, Func<SetupEditResult, Task> apply)
+        IAvaloniaSettingsInteractionHost host, ModelSwitches? switches, Action<SetupNotice>? notice, Func<SetupEditResult, Task> edited, Func<SetupEditorInputState.Input> input)
     {
         this.field = field;
         this.settings = settings;
@@ -58,7 +62,7 @@ internal sealed class ModelTableView : UserControl
         this.switches = switches;
         this.notice = notice;
         this.edited = edited;
-        this.apply = apply;
+        this.input = input;
         global::Avalonia.Automation.AutomationProperties.SetName(this, field.Description.DisplayName);
         this.turnOn = InferenceSettingsEditor.Button("Turn all on", "outline", () => this.SetShownAsync(true));
         this.turnOff = InferenceSettingsEditor.Button("Turn all off", "outline", () => this.SetShownAsync(false));
@@ -91,6 +95,7 @@ internal sealed class ModelTableView : UserControl
     {
         this.field = current;
         this.unavailable = isUnavailable;
+        this.PruneRemovedModels();
         this.advanced?.Update(current, isUnavailable);
         if (this.Shape() != this.columnShape)
         {
@@ -118,6 +123,8 @@ internal sealed class ModelTableView : UserControl
     {
         if (this.released) return;
         this.released = true;
+        this.pending.Clear();
+        this.advanced = null;
         this.lifetime.Cancel();
         this.switchCancellation?.Cancel();
     }
@@ -213,7 +220,7 @@ internal sealed class ModelTableView : UserControl
             row.Default.IsChecked = model.IsDefault;
             global::Avalonia.Automation.AutomationProperties.SetName(row.Default, model.DisplayName + " default");
             if (row.Toggle is not null) global::Avalonia.Automation.AutomationProperties.SetName(row.Toggle, model.DisplayName);
-            global::Avalonia.Automation.AutomationProperties.SetName(row.Advanced, model.DisplayName + " advanced settings");
+            this.MarkAdvanced(row, model.DisplayName);
             this.UpdateLimitChoices(row.Context, model.ContextLimit, "Context limit");
             this.UpdateLimitChoices(row.Thinking, model.ThinkingCap, "Thinking cap");
             this.ApplySwitchState(row);
@@ -264,7 +271,7 @@ internal sealed class ModelTableView : UserControl
         if (this.unavailable || this.released) return;
         SetupEditResult result = this.field.SetValue(modelId,
             context ? SetupModelValue.ContextLength : SetupModelValue.ThinkingCap, value);
-        await this.apply(result);
+        await this.ReportAsync(result);
     }
 
     // Shows the model's Advanced panel in the host's sheet and returns when the person closes it.
@@ -273,7 +280,7 @@ internal sealed class ModelTableView : UserControl
         if (this.released || this.advanced is not null) return;
         SetupModelRow? model = this.field.Rows.FirstOrDefault(item => item.ModelId == modelId);
         if (model is null || !this.rows.TryGetValue(modelId, out ModelRowView? row)) return;
-        ModelAdvancedPanel panel = new(this.field, modelId, this.unavailable, this.apply);
+        ModelAdvancedPanel panel = new(this.field, modelId, this.unavailable, this);
         this.advanced = panel;
         try { await this.host.ShowSheetAsync(row.Advanced, "Advanced: " + model.DisplayName, panel, this.lifetime.Token); }
         catch (OperationCanceledException) { }
@@ -295,8 +302,87 @@ internal sealed class ModelTableView : UserControl
             finally { this.syncing = false; }
             return;
         }
-        if (!this.unavailable && !this.released) _ = this.apply(this.field.SetDefault(modelId));
+        if (!this.unavailable && !this.released) _ = this.ReportAsync(this.field.SetDefault(modelId));
     }
+
+    /// <summary>The unapplied text the panel last left in <paramref name="cell"/> of <paramref name="modelId"/>, or null when it holds none.</summary>
+    internal PendingCell? PendingFor(string modelId, SetupModelValue cell) =>
+        this.pending.TryGetValue((modelId, cell), out PendingCell? held) ? held : null;
+
+    /// <summary>
+    /// Reports an edit of one number cell. An applied result removes only that cell's unapplied text; a refused one keeps
+    /// <paramref name="text"/> with the result's message. <paramref name="subject"/> names the cell in the message the
+    /// editor shows. Every other cell's unapplied text stays, so a successful edit never hides another cell's error.
+    /// </summary>
+    internal Task EditCellAsync(string modelId, SetupModelValue cell, string text, string subject, SetupEditResult result)
+    {
+        if (this.released) return Task.CompletedTask;
+        if (result.State == SetupEditState.Applied) this.pending.Remove((modelId, cell));
+        else
+        {
+            string message = result.Issues.Count > 0 ? result.Issues[0].Message : "The edit was not applied.";
+            this.pending[(modelId, cell)] = new PendingCell(text, message,
+                new SetupIssue("input-invalid", subject + ": " + message, this.field.Description.Id));
+        }
+        return this.PublishAsync(result);
+    }
+
+    /// <summary>Reports an edit that holds no unapplied text: a default, a dropdown, a switch or a level. A refusal is shown as a notice and changes no pending cell.</summary>
+    internal Task ReportAsync(SetupEditResult result)
+    {
+        if (this.released) return Task.CompletedTask;
+        if (result.State != SetupEditState.Applied)
+            this.notice?.Invoke(new SetupNotice("Model settings", result.Issues.Count > 0 ? result.Issues[0].Message : "The edit was not applied.", SetupNoticeLevel.Warning));
+        return this.PublishAsync(result);
+    }
+
+    // The table's one entry in the editor's input state holds every pending cell: Save is blocked while any is held, and
+    // the issues are the cells' own.
+    private Task PublishAsync(SetupEditResult result)
+    {
+        this.WriteInput();
+        this.MarkRows();
+        return this.edited(result);
+    }
+
+    private void WriteInput()
+    {
+        SetupEditorInputState.Input state = this.input();
+        state.Pending = this.pending.Count > 0;
+        state.Issues = [.. this.pending.Values.Select(held => held.Issue)];
+    }
+
+    // A redraw drops the text of a model that left the table, so no hidden cell keeps Save blocked.
+    private void PruneRemovedModels()
+    {
+        HashSet<string> present = [.. this.field.Rows.Select(row => row.ModelId)];
+        bool removed = false;
+        foreach ((string ModelId, SetupModelValue Cell) key in this.pending.Keys.Where(key => !present.Contains(key.ModelId)).ToArray())
+            removed |= this.pending.Remove(key);
+        if (removed) this.WriteInput();
+    }
+
+    private void MarkRows()
+    {
+        foreach (SetupModelRow model in this.field.Rows)
+            if (this.rows.TryGetValue(model.ModelId, out ModelRowView? row)) this.MarkAdvanced(row, model.DisplayName);
+    }
+
+    // A row with unapplied text shows its Advanced button marked and says so to assistive technology.
+    private void MarkAdvanced(ModelRowView row, string displayName)
+    {
+        bool held = this.pending.Keys.Any(key => key.ModelId == row.ModelId);
+        row.Advanced.Classes.Set("unapplied", held);
+        global::Avalonia.Controls.ToolTip.SetTip(row.Advanced, held ? "This model has input that is not applied. Open Advanced to correct it." : null);
+        global::Avalonia.Automation.AutomationProperties.SetName(row.Advanced,
+            displayName + (held ? " advanced settings, has unapplied input" : " advanced settings"));
+    }
+
+    /// <summary>Text a number cell holds that the field did not accept, with the field's message and the issue the editor shows.</summary>
+    /// <param name="Text">The text left in the cell.</param>
+    /// <param name="Message">The refusal's message, shown under the cell.</param>
+    /// <param name="Issue">The issue reported on the table's field.</param>
+    internal sealed record PendingCell(string Text, string Message, SetupIssue Issue);
 
     private ModelSwitchState RowSwitch(string modelId) =>
         this.switchReading?.Models is { } states && states.TryGetValue(modelId, out ModelSwitchState? state) ? state : new ModelSwitchState(false, false);

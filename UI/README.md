@@ -142,8 +142,11 @@ maximum output tokens) as number boxes, the support switches as Default, Support
 reasoning levels as checkboxes with "Use the model's levels". Every edit applies to the draft as it is made, through
 `SetValue`, `SetSwitch` or `SetReasoningLevels`, and the result goes to the editor like a dropdown's, so the unsaved-change
 state follows it. A number applies on each change when it parses; an empty box keeps no value. A value the field refuses,
-or text that is no number, shows its message under the box and reaches the editor as a refused edit, so Save stays
-unavailable until the box is corrected. Unticking "Use the model's levels" stores an empty set, so the model offers no
+or text that is no number, shows its message under the box and stays in the table, not in the sheet: the table keeps the
+text per model and cell, restores it with its message when the sheet opens again, and reports every such cell as pending
+input on the models field's one entry in the editor's input state, with each cell's own issue. Save stays unavailable
+while any cell is held, the row's Advanced button is marked, and a correct edit or an emptied box removes only that cell's
+text. The input state also covers the fields of the edit form, not only the steps'. Unticking "Use the model's levels" stores an empty set, so the model offers no
 level until one is ticked. The panel redraws from each table redraw, and its controls become unavailable while the table
 is, or when the row has left the table.
 

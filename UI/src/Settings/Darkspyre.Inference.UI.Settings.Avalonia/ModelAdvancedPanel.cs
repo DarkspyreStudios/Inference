@@ -12,8 +12,8 @@ namespace Darkspyre.Inference.UI.Settings.Avalonia;
 /// The control is plain content; the host's layered surface (<see cref="IAvaloniaSettingsInteractionHost.ShowSheetAsync"/>)
 /// supplies the title, scrolling and every way to close it. Every edit is applied to the field as it is made, like the row's
 /// own dropdowns, so the editor's unsaved-change state follows it. A number applies on each change when it parses; a value
-/// the field refuses, or text that is no number, shows its message under the box and is reported to the editor as a
-/// refused edit, so Save stays unavailable until the box is corrected. The panel redraws from each redraw of the table and
+/// the field refuses, or text that is no number, shows its message under the box; the table keeps that text per cell,
+/// reports it to the editor as pending input, and returns it when a new panel opens. The panel redraws from each redraw of the table and
 /// makes every control unavailable while the table is, or when its row has left the table.
 /// </summary>
 internal sealed class ModelAdvancedPanel : UserControl
@@ -71,7 +71,7 @@ internal sealed class ModelAdvancedPanel : UserControl
 
     private static readonly SetupSupport[] SupportChoices = [SetupSupport.Default, SetupSupport.Supported, SetupSupport.Unsupported];
 
-    private readonly Func<SetupEditResult, Task> apply;
+    private readonly ModelTableView owner;
     private readonly TextBlock status = SetupFieldInput.Text(string.Empty, "inference-settings-field-error");
     private readonly Dictionary<SetupModelValue, NumberEntry> numbers = [];
     private readonly Dictionary<string, ComboBox> switchBoxes = new(StringComparer.Ordinal);
@@ -87,13 +87,13 @@ internal sealed class ModelAdvancedPanel : UserControl
     /// <param name="field">The table field whose row the panel edits.</param>
     /// <param name="modelId">The model the panel shows.</param>
     /// <param name="isUnavailable">True makes every control unavailable.</param>
-    /// <param name="apply">Reports an edit result to the editor, which redraws the table.</param>
-    internal ModelAdvancedPanel(SetupModelTableField field, string modelId, bool isUnavailable, Func<SetupEditResult, Task> apply)
+    /// <param name="owner">The table, which keeps the unapplied text of the number cells while the sheet is closed and reports each edit to the editor.</param>
+    internal ModelAdvancedPanel(SetupModelTableField field, string modelId, bool isUnavailable, ModelTableView owner)
     {
         this.field = field;
         this.modelId = modelId;
         this.unavailable = isUnavailable;
-        this.apply = apply;
+        this.owner = owner;
         StackPanel body = new() { Spacing = 16, MinWidth = 320 };
         body.Children.Add(SetupFieldInput.Text("Each change applies to the connection's draft; Save keeps it.", "inference-settings-help"));
         body.Children.Add(this.BuildNumbers());
@@ -191,7 +191,17 @@ internal sealed class ModelAdvancedPanel : UserControl
                 NumberEntry entry = this.numbers[value];
                 string stored = row.Values.TryGetValue(value, out double? kept) && kept is { } number ? FormatNumber(number) : string.Empty;
                 entry.Committed = stored;
-                if (!entry.Invalid && !entry.Box.IsFocused) entry.Box.Text = stored;
+                // Text the table holds from an earlier refused edit comes back, with its message; otherwise the stored value shows.
+                if (this.owner.PendingFor(this.modelId, value) is { } held)
+                {
+                    if (entry.Box.Text != held.Text) entry.Box.Text = held.Text;
+                    entry.Refuse(held.Message);
+                }
+                else
+                {
+                    if (entry.Invalid) entry.Accept(stored);
+                    if (!entry.Box.IsFocused) entry.Box.Text = stored;
+                }
                 entry.Box.IsReadOnly = this.unavailable;
                 global::Avalonia.Automation.AutomationProperties.SetName(entry.Box, this.displayName + " " + label);
             }
@@ -232,7 +242,8 @@ internal sealed class ModelAdvancedPanel : UserControl
             {
                 string message = whole ? "Enter a whole number." : "Enter a number.";
                 entry.Refuse(message);
-                await this.apply(new SetupEditResult(SetupEditState.Invalid, [new SetupIssue("input-invalid", message, this.field.Description.Id)]));
+                await this.owner.EditCellAsync(this.modelId, name, text, this.Subject(name),
+                    new SetupEditResult(SetupEditState.Invalid, [new SetupIssue("input-invalid", message, this.field.Description.Id)]));
                 return;
             }
             value = parsed;
@@ -240,15 +251,19 @@ internal sealed class ModelAdvancedPanel : UserControl
         SetupEditResult result = this.field.SetValue(this.modelId, name, value);
         if (result.State != SetupEditState.Applied) entry.Refuse(Message(result));
         else entry.Accept(text);
-        await this.apply(result);
+        await this.owner.EditCellAsync(this.modelId, name, text, this.Subject(name), result);
     }
+
+    // The model and cell an issue names, as the editor shows it.
+    private string Subject(SetupModelValue name) =>
+        this.displayName + " " + Numbers.First(number => number.Value == name).Label;
 
     // An edit goes to the editor; a refused one also shows its message and the controls return to the stored values.
     private async Task ApplyAsync(SetupEditResult result)
     {
         this.SetError(result.State == SetupEditState.Applied ? null : Message(result));
         if (result.State != SetupEditState.Applied) this.Show();
-        await this.apply(result);
+        await this.owner.ReportAsync(result);
     }
 
     private void SetError(string? message)
