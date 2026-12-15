@@ -10,7 +10,13 @@ namespace Darkspyre.Inference.UI.Settings.Avalonia;
 /// <summary>
 /// A connection's models as one table: a Default checkbox, an On switch, the context-limit and thinking-cap
 /// dropdowns and an Advanced button of every row, with Turn all on and off, Refresh list and a filter. The Advanced
-/// button shows a <see cref="ModelAdvancedPanel"/> in the host's sheet. Rows are keyed by model id; a row's
+/// button shows a <see cref="ModelAdvancedPanel"/> in the host's sheet. The table owns every cell the field refused, keyed
+/// by model and cell (a number's text, or the cell of a dropdown, switch, level set or the Default choice, with the
+/// refusal's message; a refused choice control keeps showing the stored value), so it survives the sheet closing and
+/// returns when the sheet opens again; every such cell is reported to the editor as
+/// pending input on the table's own field, which blocks Save, and its row's Advanced button is marked. Only an accepted
+/// edit of a cell removes it. A model that leaves the field while it holds such a cell stays as an unlisted row, from its
+/// last values, until no cell is held. Rows are keyed by model id; a row's
 /// controls are created once and updated in place, and the rows are rebuilt only when the sequence of model ids
 /// changes. The table reads no model list on its own: the editor loads it when attached, and Refresh list asks for a
 /// fresh one.
@@ -24,7 +30,9 @@ internal sealed class ModelTableView : UserControl
     private readonly ModelSwitches? switches;
     private readonly Action<SetupNotice>? notice;
     private readonly Func<SetupEditResult, Task> edited;
-    private readonly Func<SetupEditResult, Task> apply;
+    private readonly Func<SetupEditorInputState.Input> input;
+    private readonly Dictionary<(string ModelId, string Cell), PendingCell> pending = [];
+    private readonly Dictionary<string, SetupModelRow> retained = new(StringComparer.Ordinal);
     private SetupModelTableField field;
     private ModelAdvancedPanel? advanced;
     private readonly WrapPanel heading = new() { ItemSpacing = 12, LineSpacing = 6 };
@@ -49,7 +57,7 @@ internal sealed class ModelTableView : UserControl
     private bool released;
 
     internal ModelTableView(SetupModelTableField field, InferenceSettings settings, IInferenceSettingsManager manager,
-        IAvaloniaSettingsInteractionHost host, ModelSwitches? switches, Action<SetupNotice>? notice, Func<SetupEditResult, Task> edited, Func<SetupEditResult, Task> apply)
+        IAvaloniaSettingsInteractionHost host, ModelSwitches? switches, Action<SetupNotice>? notice, Func<SetupEditResult, Task> edited, Func<SetupEditorInputState.Input> input)
     {
         this.field = field;
         this.settings = settings;
@@ -58,7 +66,7 @@ internal sealed class ModelTableView : UserControl
         this.switches = switches;
         this.notice = notice;
         this.edited = edited;
-        this.apply = apply;
+        this.input = input;
         global::Avalonia.Automation.AutomationProperties.SetName(this, field.Description.DisplayName);
         this.turnOn = InferenceSettingsEditor.Button("Turn all on", "outline", () => this.SetShownAsync(true));
         this.turnOff = InferenceSettingsEditor.Button("Turn all off", "outline", () => this.SetShownAsync(false));
@@ -89,6 +97,7 @@ internal sealed class ModelTableView : UserControl
     /// <summary>Redraws the table for its latest <paramref name="current"/> field; <paramref name="isUnavailable"/> makes every control unavailable.</summary>
     internal void Update(SetupModelTableField current, bool isUnavailable)
     {
+        this.SyncRetained(current);
         this.field = current;
         this.unavailable = isUnavailable;
         this.advanced?.Update(current, isUnavailable);
@@ -103,9 +112,10 @@ internal sealed class ModelTableView : UserControl
         bool loadFinished = current.Listing.State is SetupModelListingState.Loaded or SetupModelListingState.Failed
             && this.listed is not (SetupModelListingState.Loaded or SetupModelListingState.Failed);
         this.listed = current.Listing.State;
-        string[] ids = [.. current.Rows.Select(row => row.ModelId)];
+        IReadOnlyList<SetupModelRow> shown = this.Rows;
+        string[] ids = [.. shown.Select(row => row.ModelId)];
         if (!ids.SequenceEqual(this.rowOrder)) this.RebuildRows();
-        else foreach (SetupModelRow row in current.Rows) this.UpdateRow(this.rows[row.ModelId], row);
+        else foreach (SetupModelRow row in shown) this.UpdateRow(this.rows[row.ModelId], row);
         if (loadFinished && !this.refreshing) _ = this.ReadSwitchesAsync();
         this.ApplySwitches();
         this.ApplyFilter();
@@ -118,6 +128,9 @@ internal sealed class ModelTableView : UserControl
     {
         if (this.released) return;
         this.released = true;
+        this.pending.Clear();
+        this.retained.Clear();
+        this.advanced = null;
         this.lifetime.Cancel();
         this.switchCancellation?.Cancel();
     }
@@ -213,9 +226,9 @@ internal sealed class ModelTableView : UserControl
             row.Default.IsChecked = model.IsDefault;
             global::Avalonia.Automation.AutomationProperties.SetName(row.Default, model.DisplayName + " default");
             if (row.Toggle is not null) global::Avalonia.Automation.AutomationProperties.SetName(row.Toggle, model.DisplayName);
-            global::Avalonia.Automation.AutomationProperties.SetName(row.Advanced, model.DisplayName + " advanced settings");
-            this.UpdateLimitChoices(row.Context, model.ContextLimit, "Context limit");
-            this.UpdateLimitChoices(row.Thinking, model.ThinkingCap, "Thinking cap");
+            this.MarkAdvanced(row, model.DisplayName);
+            this.UpdateLimitChoices(row.Context, model.ContextLimit, "Context limit", this.PendingFor(model.ModelId, CellKey(SetupModelValue.ContextLength)) is not null);
+            this.UpdateLimitChoices(row.Thinking, model.ThinkingCap, "Thinking cap", this.PendingFor(model.ModelId, CellKey(SetupModelValue.ThinkingCap)) is not null);
             this.ApplySwitchState(row);
         }
         finally { this.syncing = false; }
@@ -228,7 +241,7 @@ internal sealed class ModelTableView : UserControl
         foreach (ModelRowView row in this.rows.Values) kept[row.ModelId] = row;
         this.rows.Clear();
         this.rowOrder.Clear();
-        foreach (SetupModelRow model in this.field.Rows)
+        foreach (SetupModelRow model in this.Rows)
         {
             ModelRowView row = kept.TryGetValue(model.ModelId, out ModelRowView? existing) ? existing : this.BuildRow(model);
             if (existing is not null) this.UpdateRow(row, model);
@@ -248,13 +261,17 @@ internal sealed class ModelTableView : UserControl
     }
 
     // The dropdown's first entry is the choice's default label; choosing it stores no value.
-    private void UpdateLimitChoices(ComboBox? combo, SetupLimitChoice choice, string name)
+    // While a choice is refused the dropdown shows the stored value as its placeholder, with nothing selected, so choosing
+    // the stored value is a selection change like any other and clears the refusal.
+    private void UpdateLimitChoices(ComboBox? combo, SetupLimitChoice choice, string name, bool refused)
     {
         if (combo is null) return;
         List<LimitOptionItem> items = [new(null, choice.DefaultLabel), .. choice.Options.Select(option => new LimitOptionItem(option.Value, option.Label))];
         if (combo.ItemsSource is not List<LimitOptionItem> current || !current.SequenceEqual(items)) combo.ItemsSource = items;
         LimitOptionItem selected = items.FirstOrDefault(item => item.Value == choice.Value) ?? items[0];
-        if (!ReferenceEquals(combo.SelectedItem, selected)) combo.SelectedItem = selected;
+        combo.PlaceholderText = refused ? selected.Label : null;
+        LimitOptionItem? shown = refused ? null : selected;
+        if (!ReferenceEquals(combo.SelectedItem, shown)) combo.SelectedItem = shown;
         combo.IsEnabled = !this.unavailable;
         global::Avalonia.Automation.AutomationProperties.SetName(combo, name);
     }
@@ -262,18 +279,19 @@ internal sealed class ModelTableView : UserControl
     private async Task SetLimitAsync(string modelId, bool context, long? value)
     {
         if (this.unavailable || this.released) return;
-        SetupEditResult result = this.field.SetValue(modelId,
-            context ? SetupModelValue.ContextLength : SetupModelValue.ThinkingCap, value);
-        await this.apply(result);
+        SetupModelValue cell = context ? SetupModelValue.ContextLength : SetupModelValue.ThinkingCap;
+        SetupEditResult result = this.field.SetValue(modelId, cell, value);
+        string subject = (this.RowFor(modelId)?.DisplayName ?? modelId) + (context ? " context limit" : " thinking cap");
+        await this.EditCellAsync(modelId, CellKey(cell), string.Empty, subject, result);
     }
 
     // Shows the model's Advanced panel in the host's sheet and returns when the person closes it.
     private async Task ShowAdvancedAsync(string modelId)
     {
         if (this.released || this.advanced is not null) return;
-        SetupModelRow? model = this.field.Rows.FirstOrDefault(item => item.ModelId == modelId);
+        SetupModelRow? model = this.RowFor(modelId);
         if (model is null || !this.rows.TryGetValue(modelId, out ModelRowView? row)) return;
-        ModelAdvancedPanel panel = new(this.field, modelId, this.unavailable, this.apply);
+        ModelAdvancedPanel panel = new(this.field, modelId, this.unavailable, this);
         this.advanced = panel;
         try { await this.host.ShowSheetAsync(row.Advanced, "Advanced: " + model.DisplayName, panel, this.lifetime.Token); }
         catch (OperationCanceledException) { }
@@ -282,6 +300,9 @@ internal sealed class ModelTableView : UserControl
             this.notice?.Invoke(new SetupNotice("Advanced settings", $"The host could not show the sheet ({error.GetType().Name}): {error.Message}", SetupNoticeLevel.Warning));
         }
         finally { this.advanced = null; }
+        // A retained row stays while its sheet is open; once the sheet is closed with nothing held, the table redraws without it.
+        if (!this.released && this.retained.ContainsKey(modelId) && !this.pending.Keys.Any(key => key.ModelId == modelId))
+            await this.edited(SetupEditResult.Applied);
     }
 
     private void OnDefaultChanged(string modelId, CheckBox box)
@@ -293,10 +314,120 @@ internal sealed class ModelTableView : UserControl
             this.syncing = true;
             try { box.IsChecked = true; }
             finally { this.syncing = false; }
+            // With a Default choice refused, a click on the stored default accepts it again, which clears the refusal.
+            if (this.pending.Keys.Any(key => key.Cell == DefaultKey) && this.RowFor(modelId) is { IsDefault: true } && !this.unavailable && !this.released)
+                _ = this.EditCellAsync(modelId, DefaultKey, string.Empty, (this.RowFor(modelId)?.DisplayName ?? modelId) + " default", this.field.SetDefault(modelId));
             return;
         }
-        if (!this.unavailable && !this.released) _ = this.apply(this.field.SetDefault(modelId));
+        if (!this.unavailable && !this.released)
+            _ = this.EditCellAsync(modelId, DefaultKey, string.Empty, (this.RowFor(modelId)?.DisplayName ?? modelId) + " default", this.field.SetDefault(modelId));
     }
+
+    /// <summary>The key of a number or limit cell in the pending map.</summary>
+    internal static string CellKey(SetupModelValue value) => value.ToString();
+
+    /// <summary>The key of a support switch's cell in the pending map.</summary>
+    internal static string SwitchKey(string switchName) => "switch:" + switchName;
+
+    /// <summary>The key of the reasoning levels' cell in the pending map.</summary>
+    internal const string LevelsKey = "levels";
+
+    // The Default choice is one cell for the whole table: the entry is keyed by the model whose default was refused.
+    private const string DefaultKey = "default";
+
+    /// <summary>The rows shown: the field's, and each retained model that holds a refused cell, in the field's order by name.</summary>
+    private IReadOnlyList<SetupModelRow> Rows => this.retained.Count == 0 ? this.field.Rows
+        : [.. this.field.Rows.Concat(this.retained.Values.Where(kept => this.field.Rows.All(row => row.ModelId != kept.ModelId)))
+            .OrderBy(row => row.DisplayName, StringComparer.Ordinal)];
+
+    /// <summary>The shown row of <paramref name="modelId"/>, or null when the table shows none.</summary>
+    internal SetupModelRow? RowFor(string modelId) => this.Rows.FirstOrDefault(row => row.ModelId == modelId);
+
+    /// <summary>What the field last refused in <paramref name="cell"/> of <paramref name="modelId"/>, or null when the cell holds nothing.</summary>
+    internal PendingCell? PendingFor(string modelId, string cell) =>
+        this.pending.TryGetValue((modelId, cell), out PendingCell? held) ? held : null;
+
+    /// <summary>
+    /// Reports an edit of one cell. An applied result removes only that cell's entry; a refused one keeps the attempted
+    /// <paramref name="text"/> (a number cell's text; empty for a choice) with the result's message.
+    /// <paramref name="subject"/> names the cell in the message the editor shows. Every other cell's entry stays, so a
+    /// successful edit never hides another cell's error. An accepted Default removes every refused Default, since they are
+    /// one choice.
+    /// </summary>
+    internal Task EditCellAsync(string modelId, string cell, string text, string subject, SetupEditResult result)
+    {
+        if (this.released) return Task.CompletedTask;
+        if (result.State == SetupEditState.Applied)
+        {
+            if (cell == DefaultKey)
+                foreach ((string ModelId, string Cell) key in this.pending.Keys.Where(key => key.Cell == DefaultKey).ToArray()) this.pending.Remove(key);
+            else this.pending.Remove((modelId, cell));
+        }
+        else
+        {
+            string message = result.Issues.Count > 0 ? result.Issues[0].Message : "The edit was not applied.";
+            this.pending[(modelId, cell)] = new PendingCell(text, message,
+                new SetupIssue("input-invalid", subject + ": " + message, this.field.Description.Id));
+        }
+        return this.PublishAsync(result);
+    }
+
+    // The table's one entry in the editor's input state holds every pending cell: Save is blocked while any is held, and
+    // the issues are the cells' own.
+    private Task PublishAsync(SetupEditResult result)
+    {
+        this.WriteInput();
+        this.MarkRows();
+        return this.edited(result);
+    }
+
+    private void WriteInput()
+    {
+        SetupEditorInputState.Input state = this.input();
+        state.Pending = this.pending.Count > 0;
+        state.Issues = [.. this.pending.Values.Select(held => held.Issue)];
+    }
+
+    // A model that leaves the field while it holds a refused cell stays as a row from its last values, so the cell is
+    // never hidden and its sheet can reopen. It goes once no cell is held (or the field lists it again) and its sheet is closed.
+    private void SyncRetained(SetupModelTableField current)
+    {
+        HashSet<string> present = [.. current.Rows.Select(row => row.ModelId)];
+        foreach (string id in this.pending.Keys.Select(key => key.ModelId).Distinct().Where(id => !present.Contains(id) && !this.retained.ContainsKey(id)).ToArray())
+        {
+            SetupModelRow last = this.field.Rows.FirstOrDefault(row => row.ModelId == id)
+                ?? new SetupModelRow(id, id, false, false, new SetupLimitChoice(null, "Default", []), new SetupLimitChoice(null, "No cap", []),
+                    new Dictionary<SetupModelValue, double?>(), new Dictionary<string, SetupSupport>(), null);
+            this.retained[id] = last with { Listed = false, IsDefault = false };
+        }
+        foreach (string id in this.retained.Keys.ToArray())
+        {
+            bool held = this.pending.Keys.Any(key => key.ModelId == id);
+            if (present.Contains(id) || !held && this.advanced?.ModelId != id) this.retained.Remove(id);
+        }
+    }
+
+    private void MarkRows()
+    {
+        foreach (SetupModelRow model in this.Rows)
+            if (this.rows.TryGetValue(model.ModelId, out ModelRowView? row)) this.MarkAdvanced(row, model.DisplayName);
+    }
+
+    // A row with unapplied text shows its Advanced button marked and says so to assistive technology.
+    private void MarkAdvanced(ModelRowView row, string displayName)
+    {
+        bool held = this.pending.Keys.Any(key => key.ModelId == row.ModelId);
+        row.Advanced.Classes.Set("unapplied", held);
+        global::Avalonia.Controls.ToolTip.SetTip(row.Advanced, held ? "This model has a value the field refused. Correct it to clear it." : null);
+        global::Avalonia.Automation.AutomationProperties.SetName(row.Advanced,
+            displayName + (held ? " advanced settings, has unapplied input" : " advanced settings"));
+    }
+
+    /// <summary>What a cell holds that the field did not accept, with the field's message and the issue the editor shows.</summary>
+    /// <param name="Text">The text left in a number cell; empty for a choice cell, which keeps showing its stored value.</param>
+    /// <param name="Message">The refusal's message, shown with the cell.</param>
+    /// <param name="Issue">The issue reported on the table's field.</param>
+    internal sealed record PendingCell(string Text, string Message, SetupIssue Issue);
 
     private ModelSwitchState RowSwitch(string modelId) =>
         this.switchReading?.Models is { } states && states.TryGetValue(modelId, out ModelSwitchState? state) ? state : new ModelSwitchState(false, false);
@@ -337,7 +468,7 @@ internal sealed class ModelTableView : UserControl
         this.switchCancellation = cancellation;
         try
         {
-            List<string> ids = [.. this.field.Rows.Select(row => row.ModelId)];
+            List<string> ids = [.. this.Rows.Select(row => row.ModelId)];
             ModelSwitchReading? reading = await switches.Read(ids, cancellation.Token);
             if (this.released || !ReferenceEquals(this.switchCancellation, cancellation)) return;
             this.switchReading = reading;
@@ -367,7 +498,7 @@ internal sealed class ModelTableView : UserControl
     private async Task SetShownAsync(bool on)
     {
         string text = this.filter.Text ?? string.Empty;
-        List<string> ids = [.. this.field.Rows
+        List<string> ids = [.. this.Rows
             .Where(row => text.Length == 0 || row.DisplayName.Contains(text, StringComparison.OrdinalIgnoreCase) || row.ModelId.Contains(text, StringComparison.OrdinalIgnoreCase))
             .Select(row => row.ModelId)];
         await this.SetAsync(ids, on);
@@ -395,7 +526,7 @@ internal sealed class ModelTableView : UserControl
         string text = this.filter.Text ?? string.Empty;
         foreach (ModelRowView row in this.rows.Values)
         {
-            SetupModelRow? model = this.field.Rows.FirstOrDefault(item => item.ModelId == row.ModelId);
+            SetupModelRow? model = this.RowFor(row.ModelId);
             row.Line.IsVisible = model is null || text.Length == 0
                 || model.DisplayName.Contains(text, StringComparison.OrdinalIgnoreCase) || model.ModelId.Contains(text, StringComparison.OrdinalIgnoreCase);
         }
