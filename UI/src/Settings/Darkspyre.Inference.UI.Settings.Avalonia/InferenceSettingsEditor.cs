@@ -864,17 +864,18 @@ public sealed class InferenceSettingsEditor : UserControl
         this.actionResult = null;
         this.resultAction = action;
         this.Changed();
-        Progress<SetupProgress> reported = new(value => Dispatcher.UIThread.Post(() =>
+        CoalescedProgress reported = new(value =>
         {
             if (this.closed) return;
             this.progress = value;
             this.Render();
-        }));
+        });
         try { this.actionResult = await this.host.ExecuteAsync(this.manager, this.settings, action, reported, cancellation.Token); }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { this.actionResult = new(SetupActionState.Cancelled); }
         catch (Exception error) { this.actionResult = Failed("action-failed", "The host could not run the action", error); }
         finally
         {
+            this.progress = reported.Complete() ?? this.progress;
             if (ReferenceEquals(this.actionCancellation, cancellation)) this.actionCancellation = null;
             this.running = false;
         }
@@ -963,6 +964,51 @@ public sealed class InferenceSettingsEditor : UserControl
         chip.Classes.Add("inference-settings-chip");
         if (tone is not null) chip.Classes.Add(tone);
         return chip;
+    }
+
+    // Progress can arrive faster than the UI can redraw. Keep only the latest value until the queued redraw runs.
+    private sealed class CoalescedProgress(Action<SetupProgress> display) : IProgress<SetupProgress>
+    {
+        private readonly Lock gate = new();
+        private SetupProgress? latest;
+        private bool queued;
+        private bool completed;
+
+        public void Report(SetupProgress value)
+        {
+            lock (this.gate)
+            {
+                if (this.completed) return;
+                this.latest = value;
+                if (this.queued) return;
+                this.queued = true;
+            }
+            Dispatcher.UIThread.Post(this.Flush);
+        }
+
+        public SetupProgress? Complete()
+        {
+            lock (this.gate)
+            {
+                this.completed = true;
+                SetupProgress? value = this.latest;
+                this.latest = null;
+                return value;
+            }
+        }
+
+        private void Flush()
+        {
+            SetupProgress? value;
+            lock (this.gate)
+            {
+                this.queued = false;
+                if (this.completed) return;
+                value = this.latest;
+                this.latest = null;
+            }
+            if (value is not null) display(value);
+        }
     }
 
     private static string Describe(SetupActionState state) => state switch
