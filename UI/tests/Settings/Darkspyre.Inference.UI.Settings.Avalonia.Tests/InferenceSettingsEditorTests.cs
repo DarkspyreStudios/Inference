@@ -167,5 +167,6 @@ public sealed class InferenceSettingsEditorTests
             return Task.CompletedTask;
         }
         public Task CopyToClipboardAsync(global::Avalonia.Visual source, string text) => Task.CompletedTask;
+        public Task ShowSheetAsync(global::Avalonia.Visual source, string title, global::Avalonia.Controls.Control content, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }
