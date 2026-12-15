@@ -556,21 +556,42 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         ["max-output-tokens"] = SetupModelValue.MaxOutputTokens
     };
 
-    /// <summary>Applies a batch of cell edits all or nothing. The draft record and the selected model are kept first and put
-    /// back at the first edit that is refused or throws, so an earlier unsaved edit stays and no model is dropped. Each edit
+    /// <summary>Applies a batch of cell edits all or nothing. The draft record, the selected model and every other field an
+    /// edit changes (the setup status and the sign-in state) are kept first and put back at the first edit that is refused or
+    /// throws, so an earlier unsaved edit stays and no model is dropped. Each edit
     /// goes through the same per-cell setter a row's control calls, so the checks live only there.</summary>
     private SetupEditResult ApplyModelEdits(IReadOnlyList<SetupModelEdit> edits, bool showsContextLimit, bool showsThinkingCap,
         Func<string, SetupEditResult> setDefault, Func<string, SetupModelValue, double?, SetupEditResult> setValue,
         Func<string, string, SetupSupport, SetupEditResult> setSwitch)
     {
+        // Every edit also runs OnDraftEdited, which marks Status stale and ClearAuthorization, which drops the sign-in
+        // state; a refused batch puts all of it back along with the draft.
         LlmConnection draft = _draft;
         string model = _model;
         bool deploymentEdited = _azure?.DeploymentEdited ?? false;
+        SetupStatus status = Status;
+        SetupInteraction? interaction = Interaction;
+        LlmDeviceCode? deviceCode = DeviceCode;
+        LlmAuthorizationSession? browserAuthorization = BrowserAuthorization;
+        string callback = _callback;
+        string callbackFieldId = _callbackFieldId;
+        bool editingCallback = _editingCallback;
+        bool cliPrerequisite = CliPrerequisite;
+        string? applePrerequisite = ApplePrerequisite;
         void Restore()
         {
             _draft = draft;
             _model = model;
             if (_azure is not null) _azure.DeploymentEdited = deploymentEdited;
+            Status = status;
+            Interaction = interaction;
+            DeviceCode = deviceCode;
+            BrowserAuthorization = browserAuthorization;
+            _callback = callback;
+            _callbackFieldId = callbackFieldId;
+            _editingCallback = editingCallback;
+            CliPrerequisite = cliPrerequisite;
+            ApplePrerequisite = applePrerequisite;
         }
 
         try

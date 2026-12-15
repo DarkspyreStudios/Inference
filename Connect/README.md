@@ -402,8 +402,9 @@ levels apply, an empty list stores an empty set so the model offers no level, an
 
 `SetupModelTableField.Apply(IReadOnlyList<SetupModelEdit>)` applies a batch of `SetupModelEdit(ModelId, Cell, Value)`
 edits all or nothing, for a client that edits cells by name and text. `LlmSettings` keeps its draft record, the selected
-model and, for Azure, the deployment-edited flag, runs each edit through the same per-cell setter a row's control calls,
-and puts all three back at the first edit that is refused or throws; an exception then propagates. A batch that is
+model, the setup status, the sign-in state an edit clears (interaction, device code, browser authorization, callback and
+prerequisite flags) and, for Azure, the deployment-edited flag, runs each edit through the same per-cell setter a row's
+control calls, and puts all of it back at the first edit that is refused or throws; an exception then propagates. A batch that is
 refused changes nothing, edits made earlier and not yet saved stay, and no model is added or removed beyond the entries
 the batch names. The cells are `default` (only `true`), `context-length` and `thinking-cap` (only when the table shows
 them), `temperature`, `top-p`, `top-k`, `presence-penalty`, `frequency-penalty` and `max-output-tokens` (invariant-culture
