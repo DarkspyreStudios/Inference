@@ -296,6 +296,30 @@ public sealed record LlmCapabilityOverrides
     /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
     public int? ThinkingTokenBudget { get; init; }
 
+    /// <summary>Temperature this model's requests carry when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public double? Temperature { get; init; }
+
+    /// <summary>top_p carried when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public double? TopP { get; init; }
+
+    /// <summary>top_k carried when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public int? TopK { get; init; }
+
+    /// <summary>Presence penalty carried when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public double? PresencePenalty { get; init; }
+
+    /// <summary>Frequency penalty carried when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public double? FrequencyPenalty { get; init; }
+
+    /// <summary>Output token cap carried when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public int? MaxOutputTokens { get; init; }
+
     /// <summary>Supported offers the model's service tiers and sends the chosen tier; Unsupported offers none and sends
     /// none. Null takes the transport's default (B13).</summary>
     public InferenceSupport? SupportsServiceTiers { get; init; }

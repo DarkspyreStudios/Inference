@@ -374,8 +374,8 @@ leaves the provider's default in place. `LlmProviderCapabilities.AgentCounts` li
 is empty for a model that takes none. The request normalizer maps the requested count to the nearest offered count,
 the larger of two equally near ones. A model that offers none gets none, and the turn runs. No provider offers a count.
 
-**Per-model limits in the edit form.** Editing a saved connection shows its models as one table
-(`SetupModelTableField`): one row per listed model, then every model that has a saved limit, is the connection's
+**Per-model values in the edit form.** Editing a saved connection shows its models as one table
+(`SetupModelTableField`): one row per listed model, then every model that has a saved override, is the connection's
 model or is named by the host's `LlmSettings.KeptModelIds` and that the list lacks. The host's kept ids are read when
 the table is built and are not saved in the connection. A row's context-limit and thinking-cap dropdowns appear when the provider offers
 them. The context-limit dropdown lists powers of two from 4,096 up to the model's listed `MaxContextTokens`, then
@@ -385,7 +385,20 @@ two from 256 up to the model's listed `MaxOutputTokens`, or 65,536 when none is 
 context limit when one is set; its first entry is "No cap". A saved value that none of the options offers appears as
 one option labelled "N (saved)". Choosing a row's limit stores or clears that model's `MaxContextTokens` or
 `ThinkingTokenBudget` in `ModelCapabilityOverrides`; an entry left with no value is removed. The add steps carry no
-per-model groups; a new connection takes its per-model limits in Edit.
+per-model groups; a new connection takes its per-model values in Edit.
+
+Each row also carries the model's six kept request values (`Temperature`, `TopP`, `TopK`, `PresencePenalty`,
+`FrequencyPenalty` and `MaxOutputTokens` of `LlmCapabilityOverrides`, each null when unset), its 23 support switches
+and its reasoning levels, all stored in that model's `ModelCapabilityOverrides` entry. The table sets them through
+`SetValue(modelId, SetupModelValue, double?)`, which also sets the context length and thinking cap,
+`SetSwitch(modelId, switchName, SetupSupport)` and `SetReasoningLevels(modelId, levels)`. A refused edit returns an
+invalid result and changes nothing. `SetValue` accepts these ranges and clears the value when given null: temperature
+0 to 2; top_p above 0 and at most 1; top_k and maximum output tokens whole numbers of 1 or more; each penalty -2 to
+2; thinking cap a whole number of 256 or more; context length a whole number of 4,096 or more. A switch name is the
+`InferenceSupport?` member's name in kebab case with its `supports-` prefix, such as `supports-top-p`; `Default`
+clears the override, and a row reports a stored `Unknown` as `Default`. Reasoning levels are the `LlmReasoningLevel`
+names in kebab case, such as `extra-high`, where `none` is the level `None`: null clears the override so the catalog's
+levels apply, an empty list stores an empty set so the model offers no level, and an unknown name is refused.
 
 **Images out.** An `LlmImageGenerationTool` in `HostedTools` lets Codex and the OpenAI API generate images, and the session
 commits each finished image through `CallerServices.Resources` and reports it as an `LlmAgentImageOutputEvent`.
