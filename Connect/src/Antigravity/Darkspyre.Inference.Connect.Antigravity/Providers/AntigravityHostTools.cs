@@ -55,7 +55,7 @@ internal sealed class AntigravityHostTools : IAsyncDisposable
     /// Registers <paramref name="tools"/> for a new AGY session, after pointing AGY's global configuration at the
     /// host-tools MCP program. Returns null when the session has no host tools.
     /// </summary>
-    public static async Task<AntigravityHostTools?> OpenAsync(LlmConnection connection, string? modelId,
+    public static async Task<AntigravityHostTools?> OpenAsync(Func<LlmConnection> connection, Func<string?> modelId,
         IReadOnlyList<LlmAgentClientToolDefinition> tools, LlmAgentToolHandler? handler, IInferenceResourceAccess? resources,
         IAntigravityCliRunner runner, string executable, string workingDirectory, string dataFolder, CancellationToken cancellationToken)
     {
@@ -71,9 +71,8 @@ internal sealed class AntigravityHostTools : IAsyncDisposable
         }
         var bridge = new McpToolBridge(HostToolsProtocol.ServerName, definitions,
             LlmToolNames.Create(definitions.Select(tool => tool.Name), McpToolBridge.IsValidToolName), handler,
-            AntigravityNativeAgent.Capabilities.RichContentSupported.For(connection, null),
-            AntigravityNativeAgent.Capabilities.RichContentSupported.For(connection, modelId),
-            () => connection, () => resources, scope);
+            AntigravityNativeAgent.Capabilities.RichContentSupported.For,
+            connection, modelId, () => resources, scope);
         var hostTools = new AntigravityHostTools(bridge);
         try
         {

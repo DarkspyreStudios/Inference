@@ -26,9 +26,9 @@ internal sealed class McpToolBridge(
     IReadOnlyList<LlmAgentToolDefinition> tools,
     LlmToolNames names,
     LlmAgentToolHandler? handler,
-    LlmRichContentSupported richRoute,
-    LlmRichContentSupported richContent,
+    Func<LlmConnection, string?, LlmRichContentSupported> rich,
     Func<LlmConnection> connection,
+    Func<string?> modelId,
     Func<IInferenceResourceAccess?> resourceAccess,
     InferenceResourceSelectionVersion? resourceScope) : IDisposable
 {
@@ -103,6 +103,10 @@ internal sealed class McpToolBridge(
     /// <gotcha>Cancellation through <paramref name="cancellationToken"/> propagates; the caller answers the CLI.</gotcha>
     public async Task<McpToolOutcome> RunAsync(LlmAgentToolCall call, CancellationToken cancellationToken)
     {
+        LlmConnection current = connection();
+        string? model = modelId();
+        LlmRichContentSupported richRoute = rich(current, null);
+        LlmRichContentSupported richContent = rich(current, model);
         LlmToolOutput output;
         bool sequential = _byName[call.Name].RequiresSequentialExecution;
         bool entered = false;
@@ -130,7 +134,7 @@ internal sealed class McpToolBridge(
         catch (Exception error)
 #pragma warning restore CA1031
         {
-            output = LlmToolOutput.FromText(ClientTools.HandlerFailure(error, connection()), isError: true);
+            output = LlmToolOutput.FromText(ClientTools.HandlerFailure(error, current), isError: true);
         }
         finally
         {

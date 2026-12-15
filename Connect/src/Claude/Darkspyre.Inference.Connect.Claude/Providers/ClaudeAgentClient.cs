@@ -208,8 +208,6 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             names,
             options.ToolHandler,
             options.ToolHandling == LlmAgentToolHandling.ReturnRequests,
-            ClaudeNativeAgent.Capabilities.RichContentSupported.For(connection, null),
-            ClaudeNativeAgent.Capabilities.RichContentSupported.For(connection, modelId),
             openingContext,
             resourceAccess,
             resourceScope,
@@ -390,8 +388,6 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             LlmToolNames names,
             LlmAgentToolHandler? toolHandler,
             bool returnRequests,
-            LlmRichContentSupported richRoute,
-            LlmRichContentSupported richContent,
             (LlmAgentContext? Context, int Omitted) opening,
             IInferenceResourceAccess? resourceAccess,
             InferenceResourceSelectionVersion? resourceScope,
@@ -418,9 +414,10 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             _selectedModelId = initialModelId;
             _connection = connection;
             _live = live;
-            // The agent lane's tool-output support is after the connection's overrides, and after the model's too.
-            _bridge = new McpToolBridge(McpServerName, tools, names, toolHandler, richRoute, richContent,
-                () => _connection, () => _resourceAccess, resourceScope);
+            // Each tool call resolves support from the connection and model used by the current turn.
+            _bridge = new McpToolBridge(McpServerName, tools, names, toolHandler,
+                ClaudeNativeAgent.Capabilities.RichContentSupported.For, () => _connection,
+                () => { lock (_route) return _selectedModelId; }, () => _resourceAccess, resourceScope);
         }
 
         private IReadOnlyList<string> _openingSteers = [];

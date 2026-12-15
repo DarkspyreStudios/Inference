@@ -35,7 +35,7 @@ internal static class LlmModelValueDescriptions
         {
             LlmChatRequest normalized = LlmRequestNormalizer.Normalize(
                 connection, set(new LlmChatRequest { ModelId = modelId, ReasoningLevel = level }), capabilities);
-            bool? sent = holds(normalized) ? carried?.Invoke(normalized) ?? true : false;
+            bool? sent = holds(normalized) ? carried is null ? true : carried(normalized) : false;
             if (sent is true) sentLevels.Add(normalized.ReasoningLevel);
             else if (sent is false) dropped = true;
         }

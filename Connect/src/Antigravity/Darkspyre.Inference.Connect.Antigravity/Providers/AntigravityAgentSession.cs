@@ -113,6 +113,9 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
 
     public string SessionId => ThreadId;
 
+    internal LlmConnection Connection => _connection;
+    internal string? ModelId { get { lock (_sync) return _launch.ModelId; } }
+
     /// <summary>The usage AGY reported for the first model response of the current or last turn; null until it reports one.</summary>
     internal LlmUsage? FirstStepUsage
     {
@@ -236,9 +239,9 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        // The turn is one native request: read the connection once, before Admit's capability and effort decisions.
-        _connection = await _live(cancellationToken).ConfigureAwait(false);
-        (AntigravityLaunch launch, string prompt, JsonElement? schema, bool introduces) = Admit(request);
+        // The turn uses one live connection; only an admitted turn publishes it for tool calls.
+        LlmConnection fresh = await _live(cancellationToken).ConfigureAwait(false);
+        (AntigravityLaunch launch, string prompt, JsonElement? schema, bool introduces) = Admit(request, fresh);
         if (prompt.Length == 0)
         {
             // Empty input with nothing to introduce sends nothing: the turn completes at once.
@@ -248,7 +251,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             yield return new LlmAgentTurnCompletedEvent(ThreadId, emptyTurnId, LlmAgentCompletionReason.Completed, null);
             yield break;
         }
-        bool usageDeltas = (AntigravityCliLlmClient.ResolveCapabilities(_connection, launch.ModelId).SupportsUsageDeltas != InferenceSupport.Unsupported);
+        bool usageDeltas = (AntigravityCliLlmClient.ResolveCapabilities(fresh, launch.ModelId).SupportsUsageDeltas != InferenceSupport.Unsupported);
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
@@ -264,6 +267,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                 FaultLocked("The Antigravity CLI produced output while no turn was active.");
                 ThrowIfUnavailable();
             }
+            _connection = fresh;
             _state = SessionState.Running;
         }
 
@@ -473,7 +477,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
     /// The turn's launch flags and its prompt: the introduction on the session's first sent turn, the turn instructions,
     /// the input, and a notice for each attachment AGY cannot take. Settings AGY has no flag for are not sent.
     /// </summary>
-    private (AntigravityLaunch Launch, string Prompt, JsonElement? Schema, bool Introduces) Admit(LlmAgentTurnRequest request)
+    private (AntigravityLaunch Launch, string Prompt, JsonElement? Schema, bool Introduces) Admit(LlmAgentTurnRequest request, LlmConnection connection)
     {
         ArgumentNullException.ThrowIfNull(request.Input);
         ArgumentNullException.ThrowIfNull(request.Attachments);
@@ -491,11 +495,11 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             request.ModelId ?? _defaults.ModelId,
             request.ReasoningLevel ?? _defaults.Effort,
             request.OutputSchema?.GetRawText());
-        LlmProviderCapabilities capabilities = AntigravityCliLlmClient.ResolveCapabilities(_connection, launch.ModelId);
-        launch = launch with { Effort = AntigravityCliLlmClient.MapReasoning(_connection, launch.ModelId, launch.Effort) };
+        LlmProviderCapabilities capabilities = AntigravityCliLlmClient.ResolveCapabilities(connection, launch.ModelId);
+        launch = launch with { Effort = AntigravityCliLlmClient.MapReasoning(connection, launch.ModelId, launch.Effort) };
 
         // An attachment AGY cannot take is left out, with the shared notice in its place.
-        string notices = LlmRequestNormalizer.Normalize(_connection, new LlmChatRequest
+        string notices = LlmRequestNormalizer.Normalize(connection, new LlmChatRequest
         {
             ModelId = launch.ModelId ?? string.Empty,
             Messages = [new("user", string.Empty) { Attachments = request.Attachments }]

@@ -80,11 +80,14 @@ internal sealed class AntigravityAgentClient(IAntigravityCliSessionProcessFactor
                 AgentOpeningContext? text = conversationId is not null ? null
                     : AgentOpeningContext.For(new LlmAgentSessionOptions { ModelId = modelId, Context = opening }, carriesAttachments: false);
                 // Each AGY process generation registers the tools under its own session ID; the session owns the registration.
-                AntigravityHostTools? tools = await AntigravityHostTools.OpenAsync(connection, modelId, hostTools.Tools, hostTools.Handler,
+                AntigravityAgentSession? session = null;
+                AntigravityHostTools? tools = await AntigravityHostTools.OpenAsync(() => session?.Connection ?? connection,
+                    () => session?.ModelId ?? modelId, hostTools.Tools, hostTools.Handler,
                     callerServices?.Resources, runner, executable, workingDirectory, await dataFolder.ReadAsync(token), token);
-                return await AntigravityAgentSession.OpenAsync(processFactory, executable, workingDirectory, dataFolder,
+                session = await AntigravityAgentSession.OpenAsync(processFactory, executable, workingDirectory, dataFolder,
                     new AntigravityLaunch(modelId, null, null), conversationId, connection, live, tools, Introduction(instructions, text?.Text),
                     text?.Notice, token);
+                return session;
             });
         try
         {

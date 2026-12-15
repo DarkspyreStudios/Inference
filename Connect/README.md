@@ -2212,6 +2212,8 @@ references keep their order and duplicates. Copied native content is built and i
 before the prompt is written. This path neither changes caller selection nor restores a native
 continuation from foreign history. Native context capture and replacement remain unsupported;
 the caller retains its resource authority and selection.
+Native Claude and Antigravity MCP tool calls resolve tool-result content support from the current turn's connection and
+model once per call. Each call retains that projection through completion, including when the next turn starts.
 Claude MCP tool results materialize only their explicitly named, already-selected resources. They
 do not append unrelated selected files. The existing MCP projection carries text/JSON and images;
 logical content it cannot carry, including PDF on this route, is left out with the tool-output notice. Public tool
