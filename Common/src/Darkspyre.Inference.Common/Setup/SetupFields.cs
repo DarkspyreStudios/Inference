@@ -377,6 +377,16 @@ public enum SetupSupport
     Unsupported
 }
 
+/// <summary>One change to one cell of a model's row, as text.</summary>
+/// <param name="ModelId">The model whose row changes.</param>
+/// <param name="Cell">The cell's name: <c>default</c>, <c>context-length</c>, <c>thinking-cap</c>, <c>temperature</c>,
+/// <c>top-p</c>, <c>top-k</c>, <c>presence-penalty</c>, <c>frequency-penalty</c>, <c>max-output-tokens</c>, a
+/// <c>supports-</c> switch name or <c>reasoning-levels</c>.</param>
+/// <param name="Value">The new value as text, or null to clear the cell. A number is invariant-culture text; a switch is
+/// <c>default</c>, <c>supported</c> or <c>unsupported</c>; <c>reasoning-levels</c> is <c>default</c> for the catalog's levels,
+/// the empty text for none, or comma-separated level names; <c>default</c> is <c>true</c>.</param>
+public sealed record SetupModelEdit(string ModelId, string Cell, string? Value);
+
 /// <summary>A row's dropdown: the selected value, the first entry's label and the options after it.</summary>
 /// <param name="Value">The selected value, or null when the first entry is selected.</param>
 /// <param name="DefaultLabel">The first entry's label.</param>
@@ -398,13 +408,15 @@ public sealed record SetupLimitOption(long Value, string Label);
 /// <param name="setValue">Sets or clears one number of one model; null clears it.</param>
 /// <param name="setSwitch">Sets or clears one support switch of one model, by switch name.</param>
 /// <param name="setReasoningLevels">Replaces one model's reasoning levels by kebab-case name; null selects the catalog's levels and an empty list offers none.</param>
+/// <param name="apply">Applies a batch of cell edits all or nothing, with the same checks as the setters above.</param>
 public sealed class SetupModelTableField(
     SetupFieldDescription description, SetupModelListing listing, IReadOnlyList<SetupModelRow> rows,
     bool showsContextLimit, bool showsThinkingCap,
     Func<string, SetupEditResult> setDefault,
     Func<string, SetupModelValue, double?, SetupEditResult> setValue,
     Func<string, string, SetupSupport, SetupEditResult> setSwitch,
-    Func<string, IReadOnlyList<string>?, SetupEditResult> setReasoningLevels) : SetupField(description)
+    Func<string, IReadOnlyList<string>?, SetupEditResult> setReasoningLevels,
+    Func<IReadOnlyList<SetupModelEdit>, SetupEditResult> apply) : SetupField(description)
 {
     /// <summary>The state of the model list the table shows.</summary>
     public SetupModelListing Listing { get; } = listing;
@@ -422,6 +434,11 @@ public sealed class SetupModelTableField(
     public SetupEditResult SetSwitch(string modelId, string switchName, SetupSupport value) => CanEdit ? setSwitch(modelId, switchName, value) : Unavailable;
     /// <summary>Replaces the reasoning levels of <paramref name="modelId"/>, or returns an invalid result when a name is unknown or the field is read-only, disabled or hidden.</summary>
     public SetupEditResult SetReasoningLevels(string modelId, IReadOnlyList<string>? levels) => CanEdit ? setReasoningLevels(modelId, levels) : Unavailable;
+    /// <summary>Applies <paramref name="edits"/> in order, all or nothing: the first edit that is refused restores the
+    /// table's state from before the call, including edits made earlier and not yet saved, and its result is returned. A
+    /// refusal also comes from an unknown cell or a value that is not text of the cell's kind. An exception from an edit
+    /// restores the state the same way and propagates. Returns an invalid result when the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult Apply(IReadOnlyList<SetupModelEdit> edits) => CanEdit ? apply(edits) : Unavailable;
     private bool CanEdit => !Description.IsReadOnly && Description.IsEnabled && Description.IsVisible;
     private SetupEditResult Unavailable => new(SetupEditState.Invalid,
         [new("field-unavailable", "This field cannot be edited.", Description.Id)]);

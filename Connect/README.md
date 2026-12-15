@@ -400,6 +400,19 @@ clears the override, and a row reports a stored `Unknown` as `Default`. Reasonin
 names in kebab case, such as `extra-high`, where `none` is the level `None`: null clears the override so the catalog's
 levels apply, an empty list stores an empty set so the model offers no level, and an unknown name is refused.
 
+`SetupModelTableField.Apply(IReadOnlyList<SetupModelEdit>)` applies a batch of `SetupModelEdit(ModelId, Cell, Value)`
+edits all or nothing, for a client that edits cells by name and text. `LlmSettings` keeps its draft record, the selected
+model, the setup status, the sign-in state an edit clears (interaction, device code, browser authorization, callback and
+prerequisite flags) and, for Azure, the deployment-edited flag, runs each edit through the same per-cell setter a row's
+control calls, and puts all of it back at the first edit that is refused or throws; an exception then propagates. A batch that is
+refused changes nothing, edits made earlier and not yet saved stay, and no model is added or removed beyond the entries
+the batch names. The cells are `default` (only `true`), `context-length` and `thinking-cap` (only when the table shows
+them), `temperature`, `top-p`, `top-k`, `presence-penalty`, `frequency-penalty` and `max-output-tokens` (invariant-culture
+numbers, null clears), each `supports-` switch name (`default`, `supported` or `unsupported`; null is `default`) and
+`reasoning-levels` (`default` or null for the catalog's levels, the empty text for none, otherwise comma-separated level
+names). Text that is not of the cell's kind, and any other cell name including `model`, is refused with its own message;
+ranges and names are checked only by the setters.
+
 **Images out.** An `LlmImageGenerationTool` in `HostedTools` lets Codex and the OpenAI API generate images, and the session
 commits each finished image through `CallerServices.Resources` and reports it as an `LlmAgentImageOutputEvent`.
 A session that asks for images opens and runs on any model: the opening and each step drop the image tool when the

@@ -522,24 +522,150 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         if (!string.IsNullOrWhiteSpace(_model)) ids.Add(_model);
         ids.UnionWith(this.KeptModelIds());
         List<SetupModelRow> rows = [.. ids.Select(id => listed.TryGetValue(id, out LlmModel? model) ? ModelRow(model) : UnlistedRow(id))];
-        return new(new("models", "Models"), ModelListing,
-            [.. rows.OrderBy(row => row.DisplayName, StringComparer.Ordinal)],
-            _definition.OffersContextLengths,
-            _definition.OffersThinkingCaps && !_definition.ServiceTiers!.IsDefaultOn(_draft.Endpoint),
-            value => Edit(() => SetModel(value)),
-            (modelId, name, value) => value is { } number && RefuseModelValue(name, number) is { } refusal
+        bool showsContextLimit = _definition.OffersContextLengths;
+        bool showsThinkingCap = _definition.OffersThinkingCaps && !_definition.ServiceTiers!.IsDefaultOn(_draft.Endpoint);
+        Func<string, SetupEditResult> setDefault = value => Edit(() => SetModel(value));
+        Func<string, SetupModelValue, double?, SetupEditResult> setValue = (modelId, name, value) =>
+            value is { } number && RefuseModelValue(name, number) is { } refusal
                 ? RefuseModelEdit("model-value-invalid", refusal)
-                : Edit(() => SetModelOverride(modelId, current => WithModelValue(current, name, value))),
-            (modelId, switchName, support) => UsesEngine ? RefuseModelEdit("self-host-capabilities", "A SelfHost engine owns its capabilities.")
-                : ModelSwitches.FirstOrDefault(item => item.Name == switchName) is { } modelSwitch
+                : Edit(() => SetModelOverride(modelId, current => WithModelValue(current, name, value)));
+        Func<string, string, SetupSupport, SetupEditResult> setSwitch = (modelId, switchName, support) =>
+            UsesEngine ? RefuseModelEdit("self-host-capabilities", "A SelfHost engine owns its capabilities.")
+            : ModelSwitches.FirstOrDefault(item => item.Name == switchName) is { } modelSwitch
                 ? Edit(() => SetModelOverride(modelId, current => modelSwitch.Set(current, support switch
                 {
                     SetupSupport.Supported => InferenceSupport.Supported,
                     SetupSupport.Unsupported => InferenceSupport.Unsupported,
                     _ => null
                 })))
-                : RefuseModelEdit("model-switch-unknown", $"Unknown support switch {switchName}."),
-            SetModelReasoningLevels);
+                : RefuseModelEdit("model-switch-unknown", $"Unknown support switch {switchName}.");
+        return new(new("models", "Models"), ModelListing,
+            [.. rows.OrderBy(row => row.DisplayName, StringComparer.Ordinal)],
+            showsContextLimit, showsThinkingCap, setDefault, setValue, setSwitch, SetModelReasoningLevels,
+            edits => ApplyModelEdits(edits, showsContextLimit, showsThinkingCap, setDefault, setValue, setSwitch));
+    }
+
+    private static readonly Dictionary<string, SetupModelValue> ModelValueCells = new(StringComparer.Ordinal)
+    {
+        ["context-length"] = SetupModelValue.ContextLength,
+        ["thinking-cap"] = SetupModelValue.ThinkingCap,
+        ["temperature"] = SetupModelValue.Temperature,
+        ["top-p"] = SetupModelValue.TopP,
+        ["top-k"] = SetupModelValue.TopK,
+        ["presence-penalty"] = SetupModelValue.PresencePenalty,
+        ["frequency-penalty"] = SetupModelValue.FrequencyPenalty,
+        ["max-output-tokens"] = SetupModelValue.MaxOutputTokens
+    };
+
+    /// <summary>Applies a batch of cell edits all or nothing. The draft record, the selected model and every other field an
+    /// edit changes (the setup status and the sign-in state) are kept first and put back at the first edit that is refused or
+    /// throws, so an earlier unsaved edit stays and no model is dropped. Each edit
+    /// goes through the same per-cell setter a row's control calls, so the checks live only there.</summary>
+    private SetupEditResult ApplyModelEdits(IReadOnlyList<SetupModelEdit> edits, bool showsContextLimit, bool showsThinkingCap,
+        Func<string, SetupEditResult> setDefault, Func<string, SetupModelValue, double?, SetupEditResult> setValue,
+        Func<string, string, SetupSupport, SetupEditResult> setSwitch)
+    {
+        // Every edit also runs OnDraftEdited, which marks Status stale and ClearAuthorization, which drops the sign-in
+        // state; a refused batch puts all of it back along with the draft.
+        LlmConnection draft = _draft;
+        string model = _model;
+        bool deploymentEdited = _azure?.DeploymentEdited ?? false;
+        SetupStatus status = Status;
+        SetupInteraction? interaction = Interaction;
+        LlmDeviceCode? deviceCode = DeviceCode;
+        LlmAuthorizationSession? browserAuthorization = BrowserAuthorization;
+        string callback = _callback;
+        string callbackFieldId = _callbackFieldId;
+        bool editingCallback = _editingCallback;
+        bool cliPrerequisite = CliPrerequisite;
+        string? applePrerequisite = ApplePrerequisite;
+        void Restore()
+        {
+            _draft = draft;
+            _model = model;
+            if (_azure is not null) _azure.DeploymentEdited = deploymentEdited;
+            Status = status;
+            Interaction = interaction;
+            DeviceCode = deviceCode;
+            BrowserAuthorization = browserAuthorization;
+            _callback = callback;
+            _callbackFieldId = callbackFieldId;
+            _editingCallback = editingCallback;
+            CliPrerequisite = cliPrerequisite;
+            ApplePrerequisite = applePrerequisite;
+        }
+
+        try
+        {
+            foreach (SetupModelEdit edit in edits)
+            {
+                SetupEditResult result = ApplyModelEdit(edit, showsContextLimit, showsThinkingCap, setDefault, setValue, setSwitch);
+                if (result.State != SetupEditState.Applied)
+                {
+                    Restore();
+                    return result;
+                }
+            }
+        }
+        catch
+        {
+            Restore();
+            throw;
+        }
+
+        return SetupEditResult.Applied;
+    }
+
+    /// <summary>Reads one edit's text as its cell's kind and calls that cell's setter. A text that is not of the cell's
+    /// kind, and a cell this table does not offer, are refused.</summary>
+    private SetupEditResult ApplyModelEdit(SetupModelEdit edit, bool showsContextLimit, bool showsThinkingCap,
+        Func<string, SetupEditResult> setDefault, Func<string, SetupModelValue, double?, SetupEditResult> setValue,
+        Func<string, string, SetupSupport, SetupEditResult> setSwitch)
+    {
+        string cell = edit.Cell;
+        if (ModelValueCells.TryGetValue(cell, out SetupModelValue name)
+            && (name != SetupModelValue.ContextLength || showsContextLimit)
+            && (name != SetupModelValue.ThinkingCap || showsThinkingCap))
+        {
+            if (edit.Value is null) return setValue(edit.ModelId, name, null);
+            return double.TryParse(edit.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number)
+                ? setValue(edit.ModelId, name, number)
+                : RefuseModelEdit("model-value-invalid", $"The {cell} cell must be a number.");
+        }
+
+        if (cell == "default")
+        {
+            return string.Equals(edit.Value, "true", StringComparison.OrdinalIgnoreCase)
+                ? setDefault(edit.ModelId)
+                : RefuseModelEdit("model-default-invalid", "The default cell can only be set to true; make another model the default instead.");
+        }
+
+        if (cell.StartsWith("supports-", StringComparison.Ordinal))
+        {
+            SetupSupport? support = edit.Value switch
+            {
+                null or "default" => SetupSupport.Default,
+                "supported" => SetupSupport.Supported,
+                "unsupported" => SetupSupport.Unsupported,
+                _ => null
+            };
+            return support is { } chosen
+                ? setSwitch(edit.ModelId, cell, chosen)
+                : RefuseModelEdit("model-switch-invalid", $"The {cell} cell must be default, supported or unsupported.");
+        }
+
+        if (cell == "reasoning-levels")
+        {
+            IReadOnlyList<string>? levels = edit.Value switch
+            {
+                null or "default" => null,
+                "" => [],
+                var text => [.. text.Split(',').Select(level => level.Trim())]
+            };
+            return SetModelReasoningLevels(edit.ModelId, levels);
+        }
+
+        return RefuseModelEdit("model-cell-unknown", $"The models table has no editable cell {cell}.");
     }
 
     private static SetupEditResult RefuseModelEdit(string code, string message) =>
