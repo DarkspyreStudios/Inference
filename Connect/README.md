@@ -398,7 +398,8 @@ invalid result and changes nothing. `SetValue` accepts these ranges and clears t
 `InferenceSupport?` member's name in kebab case with its `supports-` prefix, such as `supports-top-p`; `Default`
 clears the override, and a row reports a stored `Unknown` as `Default`. Reasoning levels are the `LlmReasoningLevel`
 names in kebab case, such as `extra-high`, where `none` is the level `None`: null clears the override so the catalog's
-levels apply, an empty list stores an empty set so the model offers no level, and an unknown name is refused.
+levels apply, an empty list stores an empty set so the model offers no level, and an unknown name is refused. Draft
+change detection compares reasoning-level sets by their members, while keeping null distinct from an empty set.
 
 `SetupModelTableField.Apply(IReadOnlyList<SetupModelEdit>)` applies a batch of `SetupModelEdit(ModelId, Cell, Value)`
 edits all or nothing, for a client that edits cells by name and text. `LlmSettings` keeps its draft record, the selected

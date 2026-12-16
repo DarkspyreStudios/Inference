@@ -821,7 +821,11 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     private static bool SameModelOverrides(IReadOnlyDictionary<string, LlmCapabilityOverrides> first,
         IReadOnlyDictionary<string, LlmCapabilityOverrides> second) =>
         first.Count == second.Count
-        && first.All(pair => second.TryGetValue(pair.Key, out LlmCapabilityOverrides? other) && other == pair.Value);
+        && first.All(pair => second.TryGetValue(pair.Key, out LlmCapabilityOverrides? other)
+            && (pair.Value with { ReasoningLevels = null }) == (other with { ReasoningLevels = null })
+            && (pair.Value.ReasoningLevels is { } levels
+                ? other.ReasoningLevels is { } otherLevels && levels.SetEquals(otherLevels)
+                : other.ReasoningLevels is null));
 
     // OpenAI-compatible Chat and Azure OpenAI use this; they are out of the build (Providers/ChatCompletionsLlmClientBase.cs
     // and OpenAiCompatibleChatLlmClient.cs, under Compile Remove; Connect/src/LLM/Darkspyre.Inference.Connect.LLM.Azure,
