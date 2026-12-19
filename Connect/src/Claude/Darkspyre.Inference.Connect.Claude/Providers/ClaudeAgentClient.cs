@@ -891,8 +891,11 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         [SuppressMessage("Design", "CA1031", Justification = "Termination runs every stage and preserves its failures for the caller.")]
         private async Task TerminateSessionAsync()
         {
+            // The kill reaches the CLI even while a release is under way, and reports its actual exit. A release disposes
+            // _readerStop only after the reader has ended.
             var failures = new List<Exception>();
             try { await _readerStop.CancelAsync(); }
+            catch (ObjectDisposedException) { /* The release already awaited the reader to its end. */ }
             catch (Exception error) { failures.Add(error); }
             try { await _process.KillAsync(); }
             catch (Exception error) { failures.Add(error); }

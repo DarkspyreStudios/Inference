@@ -1,4 +1,5 @@
 using Darkspyre.Inference.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
@@ -41,8 +42,12 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     // Entries an opening left empty by omitting their native compaction state; summarized at the first decision point.
     private HashSet<string> _emptiedByOmission;
     private IReadOnlyList<LlmHostedTool> _hostedTools;
-    private Task? _retirement;
+    // The one completion every DisposeAsync and TerminateAsync caller shares. A termination completes it; otherwise the
+    // retirement does.
+    private TaskCompletionSource? _completion;
     private Task? _termination;
+    // The retirement completed _completion on its own; a later termination returns it and runs nothing.
+    private bool _retirementSettled;
     private LlmAgentContext _context;
     // Messages whose continuation state was left out at start; reported once, on the first turn.
     private int _startOmittedContinuationStates;
@@ -510,22 +515,63 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
 
     public ValueTask DisposeAsync()
     {
-        lock (_sync) { return new(_retirement ??= RetireAsync()); }
+        lock (_sync)
+        {
+            if (_completion is null)
+            {
+                _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (_termination is null) _ = ForwardRetirementAsync(RetireAsync(), _completion);
+            }
+            return new(_completion.Task);
+        }
     }
 
-    // Cancels the running request and the resource callbacks, and releases without waiting for the producer.
+    // Cancels the running request and the resource callbacks, and releases without waiting for the producer or for a
+    // retirement already under way.
     public Task TerminateAsync(CancellationToken cancellationToken = default)
     {
         lock (_sync)
         {
             if (_termination is not null) return _termination;
+            if (_retirementSettled) return _completion!.Task;
             if (!_disposed) _resources.Dispose();
             _disposed = true;
+            _completion ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
             Task cancellation = _run?.Cancellation.CancelAsync() ?? Task.CompletedTask;
             Task callbacks = _resourceCallbacks.TerminateAsync(() => Task.CompletedTask);
-            _termination = Task.WhenAll(cancellation, callbacks);
-            _retirement ??= _termination;
+            _termination = _completion.Task;
+            _ = ForwardTerminationAsync(Task.WhenAll(cancellation, callbacks), _completion);
             return _termination;
+        }
+    }
+
+    // A retirement's outcome reaches the callers only while no termination exists.
+    [SuppressMessage("Design", "CA1031", Justification = "The shared completion preserves the retirement's failure for every disposal caller.")]
+    private async Task ForwardRetirementAsync(Task retirement, TaskCompletionSource completion)
+    {
+        Exception? failure = null;
+        try { await retirement.ConfigureAwait(false); }
+        catch (Exception error) { failure = error; }
+        lock (_sync)
+        {
+            if (_termination is not null) return;
+            _retirementSettled = true;
+        }
+        if (failure is null) completion.TrySetResult();
+        else completion.TrySetException(failure);
+    }
+
+    [SuppressMessage("Design", "CA1031", Justification = "The shared completion preserves the termination's failures for every caller.")]
+    private static async Task ForwardTerminationAsync(Task termination, TaskCompletionSource completion)
+    {
+        try
+        {
+            await termination.ConfigureAwait(false);
+            completion.TrySetResult();
+        }
+        catch (Exception error)
+        {
+            completion.TrySetException(termination.Exception is { InnerExceptions.Count: > 1 } failures ? failures : error);
         }
     }
 

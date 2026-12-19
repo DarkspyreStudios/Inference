@@ -23,6 +23,9 @@ internal sealed class CliSessionProcess : IAsyncDisposable
     private readonly SemaphoreSlim _readLock = new(1, 1);
     private readonly Task<string> _standardError;
     private readonly Func<Process, Task>? _awaitExit;
+    // Guards _process.Dispose against a concurrent kill signal; _processReleased is set when retirement disposes it.
+    private readonly Lock _signalGate = new();
+    private bool _processReleased;
     private bool _inputClosed;
 
     /// <summary>
@@ -117,10 +120,27 @@ internal sealed class CliSessionProcess : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Ends the process now and retires this owner: signals the process group, then awaits the retirement, which cancels
+    /// the running pipe operations and waits at most <see cref="CliProcessTermination.ExitBound"/> for the exit. It is not
+    /// a normal operation, so it reaches a process whose retirement has already begun; the retirement's result reports
+    /// the actual exit. A process the retirement has already disposed had exited or was reported as not exiting.
+    /// </summary>
+    [SuppressMessage("Design", "CA1031", Justification = "A failed signal is reported with the retirement's outcome; the retirement still runs.")]
     internal async Task KillAsync()
     {
-        using LlmOperationLifetime.Lease operation = _lifetime.Enter(CancellationToken.None);
-        await CliProcessTermination.KillAsync(_process).ConfigureAwait(false);
+        Exception? signalFailure = null;
+        lock (_signalGate)
+        {
+            if (!_processReleased)
+            {
+                try { CliProcessTermination.Signal(_process); }
+                catch (Exception error) { signalFailure = error; }
+            }
+        }
+        try { await DisposeAsync().ConfigureAwait(false); }
+        catch (Exception error) when (signalFailure is not null) { throw new AggregateException(signalFailure, error); }
+        if (signalFailure is not null) ExceptionDispatchInfo.Throw(signalFailure);
     }
 
     public ValueTask DisposeAsync() => new(_lifetime.RetireAsync(RetireProcessAsync));
@@ -209,8 +229,12 @@ internal sealed class CliSessionProcess : IAsyncDisposable
             _writeLock.Dispose();
             _readLock.Dispose();
             _standardOutput.ReleaseBufferedText();
-            try { _process.Dispose(); }
-            catch (Exception error) { failures.Add(error); }
+            lock (_signalGate)
+            {
+                _processReleased = true;
+                try { _process.Dispose(); }
+                catch (Exception error) { failures.Add(error); }
+            }
             _errorRead.Dispose();
             _errorFailure.Dispose();
         }

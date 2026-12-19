@@ -97,11 +97,17 @@ a session with one turn: start it with the messages in `LlmAgentSessionOptions.C
 **Ending a session.** `DisposeAsync` refuses new calls, waits for running operations to drain and then releases. A
 session whose operation does not end therefore never finishes disposing. `TerminateAsync` ends the session now: it
 refuses new calls, cancels every running operation, ends any process the runtime owns and releases without waiting for
-the drain, so a running stream's or tool call's result is lost. A retirement already waiting for the drain completes
-with it, and a later `DisposeAsync` returns at once. `LlmOperationLifetime.TerminateAsync` holds that rule for every
+the drain, so a running stream's or tool call's result is lost. The termination owns the one completion: a disposal
+already waiting, including one whose release has begun, and every later `DisposeAsync` complete with the termination's
+result. Only a disposal that has already completed is returned as it is. The termination attempts its cancellation and
+its force independently and reports both failures. `LlmOperationLifetime.TerminateAsync` holds that rule for every
 session built on it. The Claude and Antigravity sessions cancel their reader, kill the CLI and release without awaiting
-outstanding tool-call completions. Their conversations terminate the open CLI session, or the one a retirement is
-disposing. A managed session cancels its running request and resource callbacks without waiting for its producer. A
+outstanding tool-call completions. The kill (`CliSessionProcess.KillAsync`) is not a normal operation: it signals the
+process even after its retirement has begun, then reports that retirement's actual exit. An Antigravity session keeps a
+process it is closing as its retiring process until the close ends, so a termination forces that same process. Their
+conversations terminate the open CLI session, or the one a retirement is disposing. A managed session cancels its
+running request and resource callbacks without waiting for its producer, and shares one completion between disposal
+and termination. A
 Bedrock session, whose project is out of the build, cancels its request through its lease. `OwnedLlmAgentSession`, the facade's wrapper, marks itself
 retired at once and terminates the session it wraps.
 

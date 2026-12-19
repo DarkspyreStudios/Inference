@@ -53,6 +53,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
     private readonly List<Exception> _cleanupFailures = [];
 
     private IAntigravityCliSessionProcess? _process;
+    // The process a close has taken from _process and is still retiring, so a termination can force the same owner.
+    private IAntigravityCliSessionProcess? _retiringProcess;
     private Channel<ProcessLine> _lines = Channel.CreateUnbounded<ProcessLine>();
     private Task _reader = Task.CompletedTask;
     private string? _schemaDirectory;
@@ -485,9 +487,18 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         }
     }
 
-    // Kills AGY and releases its host tools without waiting for running operations or tool calls.
+    // Kills AGY and releases its host tools without waiting for running operations or tool calls. A process a close is
+    // still retiring is forced too: the kill reaches the same owner and reports its actual exit.
+    [SuppressMessage("Design", "CA1031", Justification = "Every cleanup stage runs and its failure is preserved for all retirement callers.")]
     private async Task TerminateSessionAsync()
     {
+        IAntigravityCliSessionProcess? retiring;
+        lock (_sync) { retiring = _retiringProcess; }
+        if (retiring is not null)
+        {
+            try { await retiring.KillAsync().ConfigureAwait(false); }
+            catch (Exception error) { RecordCleanupFailure(error); }
+        }
         try { await CloseProcessAsync(graceful: false).ConfigureAwait(false); }
         finally
         {
@@ -813,6 +824,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         {
             process = _process;
             _process = null;
+            if (process is not null) _retiringProcess = process;
             reader = _reader;
             _reader = Task.CompletedTask;
             schemaDirectory = _schemaDirectory;
@@ -829,6 +841,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             catch (Exception error) { RecordCleanupFailure(error); }
             try { await reader.ConfigureAwait(false); }
             catch (Exception error) { RecordCleanupFailure(error); }
+            lock (_sync) { if (ReferenceEquals(_retiringProcess, process)) _retiringProcess = null; }
         }
         if (schemaDirectory is not null)
         {
