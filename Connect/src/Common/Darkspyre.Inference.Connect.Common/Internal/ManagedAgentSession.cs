@@ -719,6 +719,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 }
                 string stepId = NewId();
                 var retries = new Dictionary<LlmStepRetryKind, int>();
+                request = request with { Telemetry = run.Telemetry };
                 LlmChatRequest originalRequest = request;
                 LlmChatResult? result = null;
                 int providerAttempt = 0;
@@ -1847,7 +1848,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             try
             {
                 bool ended = false;
-                await using (var stream = _stream(request with { Telemetry = run.Telemetry }, token).GetAsyncEnumerator(token))
+                await using (var stream = _stream(request, token).GetAsyncEnumerator(token))
                 {
                     while (true)
                     {
