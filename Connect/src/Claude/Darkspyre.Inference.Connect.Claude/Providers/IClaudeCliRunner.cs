@@ -62,6 +62,9 @@ internal interface IClaudeCliSessionProcess : IAsyncDisposable
     ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken = default);
 
     Task<ClaudeCliProcessResult> WaitForExitAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Ends the CLI process now, without closing its input first.</summary>
+    Task KillAsync();
 }
 
 internal interface IClaudeCliSessionProcessFactory

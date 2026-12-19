@@ -105,6 +105,31 @@ internal sealed class OwnedLlmAgentSession : ILlmAgentSession
         }
     }
 
+    public Task TerminateAsync(CancellationToken cancellationToken = default)
+    {
+        TaskCompletionSource? completion = null;
+        lock (_gate)
+        {
+            // Marked retired now, without waiting for _drained: new calls are refused and a later DisposeAsync returns this.
+            if (_retirement is null) _retirement = completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        Task termination = _lifetime.TerminateAsync(() => _session?.TerminateAsync(CancellationToken.None) ?? Task.CompletedTask);
+        if (completion is not null) _ = CompleteTerminationAsync(termination, completion);
+        return termination;
+    }
+
+    [SuppressMessage("Design", "CA1031", Justification = "The shared retirement completion preserves failures for the session and its owning facade.")]
+    private async Task CompleteTerminationAsync(Task termination, TaskCompletionSource completion)
+    {
+        try
+        {
+            await termination.ConfigureAwait(false);
+            Interlocked.Exchange(ref _retired, null)?.Invoke(this);
+            completion.TrySetResult();
+        }
+        catch (Exception error) { completion.TrySetException(error); }
+    }
+
     public ValueTask DisposeAsync()
     {
         TaskCompletionSource completion;
@@ -125,7 +150,7 @@ internal sealed class OwnedLlmAgentSession : ILlmAgentSession
             try
             {
                 await _lifetime.RetireAsync(ReleaseAsync).ConfigureAwait(false);
-                _retired?.Invoke(this);
+                Interlocked.Exchange(ref _retired, null)?.Invoke(this);
             }
             finally { _retired = null; }
             completion.TrySetResult();

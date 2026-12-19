@@ -81,6 +81,8 @@ internal sealed class ClaudeCliSessionProcess : IClaudeCliSessionProcess
         return new ClaudeCliProcessResult(exitCode, string.Empty, error);
     }
 
+    public Task KillAsync() => _process.KillAsync();
+
     /// <summary>
     /// Cancels active operations and returns. The process receives standard-input EOF and exits in the background;
     /// a retirement failure is logged rather than thrown.

@@ -12,6 +12,11 @@ internal sealed class LlmOperationLifetime : IDisposable, IAsyncDisposable
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<Exception> _streamCleanupFailures = [];
     private TaskCompletionSource? _retired;
+    private TaskCompletionSource? _terminated;
+    // Set once retirement disposed _stop; termination never cancels a disposed source.
+    private bool _stopReleased;
+    // Set once a drained retirement starts its release; a later termination then returns that retirement.
+    private bool _releasing;
     private int _active;
 
     internal Lease Enter(CancellationToken cancellationToken)
@@ -166,6 +171,48 @@ internal sealed class LlmOperationLifetime : IDisposable, IAsyncDisposable
         return completion.Task;
     }
 
+    /// <summary>
+    /// Ends the lifetime now: refuses new operations, cancels every running one and runs <paramref name="terminate"/>
+    /// once, without waiting for the running operations to drain. A retirement already waiting for the drain, and every
+    /// later one, completes with the termination and skips its own release. Once a retirement has drained and started
+    /// its release, termination returns that retirement and runs nothing.
+    /// </summary>
+    internal Task TerminateAsync(Func<Task> terminate)
+    {
+        TaskCompletionSource completion;
+        lock (_gate)
+        {
+            if (_terminated is not null) return _terminated.Task;
+            if (_releasing) return _retired!.Task;
+            _terminated = completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _retired ??= completion;
+        }
+        _ = CompleteTerminationAsync(completion, terminate);
+        return completion.Task;
+    }
+
+    [SuppressMessage("Design", "CA1031", Justification = "The termination completion preserves failures for the terminating caller and every retirement.")]
+    private async Task CompleteTerminationAsync(TaskCompletionSource completion, Func<Task> terminate)
+    {
+        TaskCompletionSource retired;
+        try
+        {
+            Task cancellation;
+            lock (_gate) { cancellation = _stopReleased ? Task.CompletedTask : _stop.CancelAsync(); }
+            await cancellation.ConfigureAwait(false);
+            await terminate().ConfigureAwait(false);
+            lock (_gate) { retired = _retired!; }
+            retired.TrySetResult();
+            completion.TrySetResult();
+        }
+        catch (Exception error)
+        {
+            lock (_gate) { retired = _retired!; }
+            retired.TrySetException(error);
+            completion.TrySetException(error);
+        }
+    }
+
     public ValueTask DisposeAsync() => new(RetireAsync());
 
     public void Dispose() => RetireAsync().GetAwaiter().GetResult();
@@ -184,20 +231,36 @@ internal sealed class LlmOperationLifetime : IDisposable, IAsyncDisposable
                 if (both.Exception is { InnerExceptions.Count: > 1 } failures) throw failures;
                 throw;
             }
-            _stop.Dispose();
+            ReleaseStop();
             completion.TrySetResult();
         }
         catch (Exception error)
         {
-            _stop.Dispose();
+            ReleaseStop();
             completion.TrySetException(error);
         }
+    }
+
+    // A terminated lifetime keeps _stop: its cancellation may still be running its callbacks.
+    private void ReleaseStop()
+    {
+        lock (_gate)
+        {
+            if (_terminated is not null) return;
+            _stopReleased = true;
+        }
+        _stop.Dispose();
     }
 
     [SuppressMessage("Design", "CA1031", Justification = "All owned release stages settle before their actual failures are reported.")]
     private async Task DrainAndReleaseAsync(Func<Task>? release)
     {
         await _drained.Task.ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (_terminated is not null) return;
+            _releasing = true;
+        }
         Exception? releaseFailure = null;
         try { if (release is not null) await release().ConfigureAwait(false); }
         catch (Exception error) { releaseFailure = error; }

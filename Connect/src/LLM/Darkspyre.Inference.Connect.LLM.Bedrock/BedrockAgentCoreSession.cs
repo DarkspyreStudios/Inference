@@ -429,6 +429,14 @@ internal sealed class BedrockAgentCoreSession : ILlmAgentSession
         return new(retirement);
     }
 
+    // Cancels the running request through its lease and releases without waiting for it.
+    public Task TerminateAsync(CancellationToken cancellationToken = default)
+    {
+        Task termination = _lifetime.TerminateAsync(() => Task.CompletedTask);
+        _resources.Dispose();
+        return termination;
+    }
+
     private Task ReleaseAsync()
     {
         _turnGate.Dispose();

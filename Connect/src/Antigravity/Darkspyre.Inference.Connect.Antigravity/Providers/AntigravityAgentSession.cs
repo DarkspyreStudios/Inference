@@ -474,6 +474,28 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         ThrowCleanupFailures();
     }
 
+    public Task TerminateAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_sync)
+        {
+            _state = SessionState.Disposed;
+            _expectingOutput = false;
+            _resources.Dispose();
+            return _retirement.TerminateAsync(TerminateSessionAsync);
+        }
+    }
+
+    // Kills AGY and releases its host tools without waiting for running operations or tool calls.
+    private async Task TerminateSessionAsync()
+    {
+        try { await CloseProcessAsync(graceful: false).ConfigureAwait(false); }
+        finally
+        {
+            if (_hostTools is not null) await _hostTools.DisposeAsync().ConfigureAwait(false);
+        }
+        ThrowCleanupFailures();
+    }
+
     /// <summary>
     /// The turn's launch flags and its prompt: the introduction on the session's first sent turn, the turn instructions,
     /// the input, and a notice for each attachment AGY cannot take. Settings AGY has no flag for are not sent.

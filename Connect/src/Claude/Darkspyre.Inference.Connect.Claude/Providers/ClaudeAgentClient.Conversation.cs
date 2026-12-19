@@ -95,6 +95,9 @@ internal sealed partial class ClaudeAgentClient
         private int _nextGeneration;
         private ActiveTurn? _turn;
         private Task? _retirement;
+        // The inner session a retirement is disposing, so a termination still reaches it.
+        private ClaudeAgentSession? _retiring;
+        private Task? _termination;
 
         internal ClaudeConversation(ClaudeAgentClient owner, string connectionId, LlmConnection connection, LiveConnection live,
             LlmAgentSessionOptions options, string workingDirectory, bool ephemeral, LlmAgentContext history, string? resumeThreadId)
@@ -592,6 +595,7 @@ internal sealed partial class ClaudeAgentClient
                 turn = _turn;
                 inner = _inner;
                 _inner = null;
+                _retiring = inner;
                 _generation = -1;
             }
             if (turn is not null)
@@ -601,6 +605,38 @@ internal sealed partial class ClaudeAgentClient
             }
             _resources.Dispose();
             if (inner is not null) await inner.DisposeAsync();
+        }
+
+        public Task TerminateAsync(CancellationToken cancellationToken = default)
+        {
+            lock (_sync)
+            {
+                if (_termination is not null) return _termination;
+                _termination = Task.Run(TerminateCoreAsync, CancellationToken.None);
+                _retirement ??= _termination;
+                return _termination;
+            }
+        }
+
+        // Cancels the turn and terminates the open CLI session, or the one a retirement is disposing.
+        private async Task TerminateCoreAsync()
+        {
+            ActiveTurn? turn;
+            ClaudeAgentSession? inner;
+            lock (_sync)
+            {
+                turn = _turn;
+                inner = _inner ?? _retiring;
+                _inner = null;
+                _generation = -1;
+            }
+            if (turn is not null)
+            {
+                try { await turn.Cancellation.CancelAsync(); }
+                catch (ObjectDisposedException) { /* The turn ended as termination began. */ }
+            }
+            _resources.Dispose();
+            if (inner is not null) await inner.TerminateAsync();
         }
 
         /// <summary>Opens a CLI session with the saved history when none is open.</summary>

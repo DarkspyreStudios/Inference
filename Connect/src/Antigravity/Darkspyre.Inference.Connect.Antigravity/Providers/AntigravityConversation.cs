@@ -35,6 +35,9 @@ internal sealed class AntigravityConversation : ILlmAgentSession
     private AntigravityAgentSession? _inner;
     private ActiveTurn? _turn;
     private Task? _retirement;
+    // The inner session a retirement is disposing, so a termination still reaches it.
+    private AntigravityAgentSession? _retiring;
+    private Task? _termination;
 
     internal AntigravityConversation(string connectionId, LlmConnection connection, AntigravityCliLlmClient chat,
         LearnedModelContext learned, string modelId, LlmAgentExecutionOptions? execution, LlmAgentCallerServices? callerServices,
@@ -386,9 +389,34 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         {
             inner = _inner;
             _inner = null;
+            _retiring = inner;
         }
         _resources.Dispose();
         if (inner is not null) await inner.DisposeAsync().ConfigureAwait(false);
+    }
+
+    public Task TerminateAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_sync)
+        {
+            if (_termination is not null) return _termination;
+            _termination = Task.Run(TerminateCoreAsync, CancellationToken.None);
+            _retirement ??= _termination;
+            return _termination;
+        }
+    }
+
+    // Terminates the open AGY session, or the one a retirement is disposing.
+    private async Task TerminateCoreAsync()
+    {
+        AntigravityAgentSession? inner;
+        lock (_sync)
+        {
+            inner = _inner ?? _retiring;
+            _inner = null;
+        }
+        _resources.Dispose();
+        if (inner is not null) await inner.TerminateAsync().ConfigureAwait(false);
     }
 
     private AntigravityAgentSession Inner()

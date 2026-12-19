@@ -756,6 +756,13 @@ public interface ILlmAgentSession : IAsyncDisposable
     Task InterruptAsync(string turnId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Ends the session now: cancels every operation, ends any process the runtime owns, and releases the session without
+    /// waiting for running operations to drain. The session cannot be used again. DisposeAsync after it completes at once.
+    /// </summary>
+    /// <gotcha>Unlike DisposeAsync, this does not wait for a running stream or tool call to finish; their results are lost.</gotcha>
+    Task TerminateAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Session-lifetime events outside host turns: resource changes, output hints and provider-started turns.
     /// One reader at a time; the sequence ends when the session is disposed.
     /// </summary>

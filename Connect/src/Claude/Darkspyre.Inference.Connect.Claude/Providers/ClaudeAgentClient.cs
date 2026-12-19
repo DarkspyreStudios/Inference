@@ -880,6 +880,33 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             return new(_lifetime.RetireAsync(RetireSessionAsync));
         }
 
+        public Task TerminateAsync(CancellationToken cancellationToken = default)
+        {
+            lock (_route) { _disposed = true; }
+            return _lifetime.TerminateAsync(TerminateSessionAsync);
+        }
+
+        // Ends the CLI first, then releases without awaiting the reader or the tool calls still running; their results
+        // are lost.
+        [SuppressMessage("Design", "CA1031", Justification = "Termination runs every stage and preserves its failures for the caller.")]
+        private async Task TerminateSessionAsync()
+        {
+            var failures = new List<Exception>();
+            try { await _readerStop.CancelAsync(); }
+            catch (Exception error) { failures.Add(error); }
+            try { await _process.KillAsync(); }
+            catch (Exception error) { failures.Add(error); }
+            try { await _process.DisposeAsync(); }
+            catch (Exception error) { failures.Add(error); }
+            _resources.Dispose();
+            _sessionEvents.Writer.TryComplete();
+            _resourceAccess = null;
+            _openingContext = null;
+            _bridge.Dispose();
+            if (failures.Count == 1) ExceptionDispatchInfo.Throw(failures[0]);
+            if (failures.Count > 1) throw new AggregateException("The Claude CLI session did not terminate cleanly.", failures);
+        }
+
         [SuppressMessage("Design", "CA1031", Justification = "Retirement drains every owned stage and preserves its failures for all disposal callers.")]
         private async Task RetireSessionAsync()
         {

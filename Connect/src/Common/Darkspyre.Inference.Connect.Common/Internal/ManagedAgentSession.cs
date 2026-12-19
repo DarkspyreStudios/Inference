@@ -42,6 +42,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     private HashSet<string> _emptiedByOmission;
     private IReadOnlyList<LlmHostedTool> _hostedTools;
     private Task? _retirement;
+    private Task? _termination;
     private LlmAgentContext _context;
     // Messages whose continuation state was left out at start; reported once, on the first turn.
     private int _startOmittedContinuationStates;
@@ -510,6 +511,22 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     public ValueTask DisposeAsync()
     {
         lock (_sync) { return new(_retirement ??= RetireAsync()); }
+    }
+
+    // Cancels the running request and the resource callbacks, and releases without waiting for the producer.
+    public Task TerminateAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_sync)
+        {
+            if (_termination is not null) return _termination;
+            if (!_disposed) _resources.Dispose();
+            _disposed = true;
+            Task cancellation = _run?.Cancellation.CancelAsync() ?? Task.CompletedTask;
+            Task callbacks = _resourceCallbacks.TerminateAsync(() => Task.CompletedTask);
+            _termination = Task.WhenAll(cancellation, callbacks);
+            _retirement ??= _termination;
+            return _termination;
+        }
     }
 
     private async Task RetireAsync()

@@ -518,6 +518,13 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
         public Task<ClaudeCliProcessResult> WaitForExitAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new ClaudeCliProcessResult(0, string.Empty, string.Empty));
 
+        // A killed CLI's output ends.
+        public Task KillAsync()
+        {
+            _output.Writer.TryComplete();
+            return Task.CompletedTask;
+        }
+
         public ValueTask DisposeAsync()
         {
             Disposals++;
