@@ -396,6 +396,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         string turnId,
         string steerId,
         IReadOnlyList<LlmAgentContent> input,
+        IReadOnlyList<LlmAgentContent> turnContext,
         IReadOnlyList<LlmMessageAttachment> attachments,
         CancellationToken cancellationToken = default)
     {
@@ -506,7 +507,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         }, capabilities).Messages[0].Content;
 
         var input = new StringBuilder();
-        foreach (LlmAgentContent content in request.Input)
+        // AGY keeps its own thread, so the turn context goes with the input.
+        foreach (LlmAgentContent content in ManagedAgentSession.SentInput(request.Input, request.TurnContext))
         {
             if (input.Length > 0) input.Append('\n');
             input.Append(content switch

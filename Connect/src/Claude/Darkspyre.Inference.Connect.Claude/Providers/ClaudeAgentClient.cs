@@ -548,6 +548,8 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         {
             ArgumentNullException.ThrowIfNull(request);
             request = ClientTools.Snapshot(request);
+            // The CLI keeps its own thread, so the turn context goes with the input.
+            request = request with { Input = ManagedAgentSession.SentInput(request.Input, request.TurnContext), TurnContext = [] };
             _ = SerializeInput(request.Input, []);
             if (!_turnGate.Wait(0, cancellationToken))
             {
@@ -743,14 +745,18 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             string turnId,
             string steerId,
             IReadOnlyList<LlmAgentContent> input,
+            IReadOnlyList<LlmAgentContent> turnContext,
             IReadOnlyList<LlmMessageAttachment> attachments,
             CancellationToken cancellationToken = default)
         {
             using LlmOperationLifetime.Lease operation = _lifetime.Enter(cancellationToken);
             cancellationToken = operation.Token;
             ArgumentNullException.ThrowIfNull(input);
+            ArgumentNullException.ThrowIfNull(turnContext);
             ArgumentNullException.ThrowIfNull(attachments);
             if (input.Count == 0) throw new ArgumentException("Steering requires input.", nameof(input));
+            // The CLI keeps its own thread, so the turn context goes with the input.
+            input = ManagedAgentSession.SentInput(input, turnContext);
             string? steerModelId;
             lock (_route) { steerModelId = _selectedModelId; }
             // The steer's attachments take the turn path's normalization, reference validation and resource inlining.

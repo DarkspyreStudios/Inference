@@ -55,8 +55,9 @@ internal sealed class OwnedLlmAgentSession : ILlmAgentSession
         StreamAsync((session, token) => session.RunTurnAsync(request, token), cancellationToken);
 
     public Task SteerAsync(string turnId, string steerId, IReadOnlyList<LlmAgentContent> input,
-        IReadOnlyList<LlmMessageAttachment> attachments, CancellationToken cancellationToken = default) =>
-        InvokeAsync((session, token) => session.SteerAsync(turnId, steerId, input, attachments, token), cancellationToken);
+        IReadOnlyList<LlmAgentContent> turnContext, IReadOnlyList<LlmMessageAttachment> attachments,
+        CancellationToken cancellationToken = default) =>
+        InvokeAsync((session, token) => session.SteerAsync(turnId, steerId, input, turnContext, attachments, token), cancellationToken);
 
     public Task InterruptAsync(string turnId, CancellationToken cancellationToken = default) =>
         InvokeAsync((session, token) => session.InterruptAsync(turnId, token), cancellationToken);

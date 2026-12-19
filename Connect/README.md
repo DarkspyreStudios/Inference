@@ -118,8 +118,13 @@ These public surfaces are deleted: `LlmProviderService.MeasureRequestAsync`, `Co
 `LlmAgentToolExecutionOwnership`, `LlmAgentSteering` and `LlmAgentCallerServiceKind`.
 `LlmAgentCapabilities.SupportsSteering` replaces `Steering`.
 
-**Turn settings.** `LlmAgentTurnRequest` carries `Instructions`, `Input` (may be empty), `Attachments`, `ModelId`,
-`ReasoningLevel`, `ServiceTier`, `AgentCount`, `OutputSchema`, `Temperature`, `MaxOutputTokens` and `ToolChoice`. A managed session applies
+**Turn settings.** `LlmAgentTurnRequest` carries `Instructions`, `Input` (may be empty), `TurnContext`, `Attachments`, `ModelId`,
+`ReasoningLevel`, `ServiceTier`, `AgentCount`, `OutputSchema`, `Temperature`, `MaxOutputTokens` and `ToolChoice`.
+`TurnContext` is sent after `Input` in the turn's user message, separated by a blank line. A managed session keeps
+it in that message while the turn runs, so every model step of the turn sends it, and returns the message to `Input`
+alone when the run ends; a later turn and a captured context never carry it. `SteerAsync`'s `turnContext` works the
+same way for a steer. Claude, Antigravity and Bedrock send it with the input; Claude's and Antigravity's own
+conversation records keep `Input` alone, while each CLI's own thread keeps what it received. A managed session applies
 `ToolChoice` to the turn's first model step and `Auto` after it. Empty `Input` appends no user message: the turn
 sends the context as it is, and with an empty context the turn completes at once as `Completed`. A Claude turn
 with empty `Input` and no attachments sends the opening context alone, or completes at once when there is none.

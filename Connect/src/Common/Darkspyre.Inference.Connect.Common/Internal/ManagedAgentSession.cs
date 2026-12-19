@@ -236,7 +236,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             if (prospective is { } turn)
             {
                 RequireIdle();
-                measured = Append(_context, new("preview", "preview", UserMessage(turn)), increment: false);
+                measured = Append(_context, new("preview", "preview", SentMessage(turn)), increment: false);
                 measuredTurn = turn;
             }
             else
@@ -362,6 +362,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         LlmAgentTurnRequest turn;
         string turnId;
         LlmAgentContext projected;
+        (string EntryId, LlmChatMessage Message)? retainedUser;
         lock (_sync)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -371,9 +372,11 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             // Validate the entire projected request before mutating context or emitting start.
             _ = ManagedAgentContext.Import(_context, current, turn.ModelId!, _codec, _supportsResources);
             turnId = NewId();
-            // Empty input appends no user entry: the turn sends the context as it is.
-            LlmAgentContextEntry? user = turn.Input.Count == 0 && turn.Attachments.Count == 0
-                ? null : new LlmAgentContextEntry(NewId(), turnId, UserMessage(turn));
+            // Empty input appends no user entry: the turn sends the context as it is. The entry carries the turn
+            // context while the run lasts; EndRun returns it to the input alone.
+            LlmAgentContextEntry? user = turn.Input.Count == 0 && turn.Attachments.Count == 0 && turn.TurnContext.Count == 0
+                ? null : new LlmAgentContextEntry(NewId(), turnId, SentMessage(turn));
+            retainedUser = user is not null && turn.TurnContext.Count > 0 ? (user.Id, UserMessage(turn)) : null;
             projected = user is null ? _context : Append(_context, user);
             // The turn holds the session while its request is measured, so the context cannot change meanwhile.
             _segmentActive = true;
@@ -393,6 +396,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                 {
                     Telemetry = turn.Telemetry is { } carrier ? new(_callerServices?.Telemetry, carrier) : null
                 };
+                if (retainedUser is { } retained) run.Retained[retained.EntryId] = retained.Message;
                 _context = projected;
                 _run = run;
                 segment = StartSegment(run, cancellationToken);
@@ -416,13 +420,17 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     }
 
     public Task SteerAsync(string turnId, string steerId, IReadOnlyList<LlmAgentContent> input,
-        IReadOnlyList<LlmMessageAttachment> attachments, CancellationToken cancellationToken = default)
+        IReadOnlyList<LlmAgentContent> turnContext, IReadOnlyList<LlmMessageAttachment> attachments,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrWhiteSpace(steerId);
         ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(turnContext);
         ArgumentNullException.ThrowIfNull(attachments);
-        LlmChatMessage message = UserMessage(ClientTools.Snapshot(new LlmAgentTurnRequest { Input = input, Attachments = attachments }));
+        LlmAgentTurnRequest steer = ClientTools.Snapshot(new LlmAgentTurnRequest { Input = input, TurnContext = turnContext, Attachments = attachments });
+        LlmChatMessage message = SentMessage(steer);
+        LlmChatMessage retained = steer.TurnContext.Count == 0 ? message : UserMessage(steer);
         if (message.Content.Length == 0 && attachments.Count == 0) throw new ArgumentException("Steering requires input.");
         lock (_sync)
         {
@@ -435,7 +443,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             foreach (LlmMessageAttachment attachment in attachments)
                 if (LlmRequestNormalizer.Omission(attachment, capabilities, _callerServices?.Resources is not null) is { } reason)
                     throw new NotSupportedException(reason);
-            run.Steering.Enqueue((steerId, message));
+            run.Steering.Enqueue((steerId, message, retained));
             return Task.CompletedTask;
         }
     }
@@ -875,7 +883,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                     lock (_sync)
                     {
                         if (run.Steering.Count > 0) { continue; }
-                        run.Terminal = true;
+                        EndRun(run);
                     }
                     LlmAgentCompletionReason reason = result.Status == LlmCompletionStatus.Unknown
                         ? LlmAgentCompletionReason.Unknown : LlmAgentCompletionReason.Completed;
@@ -913,7 +921,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         }
         finally
         {
-            lock (_sync) { run.Terminal = true; }
+            lock (_sync) { EndRun(run); }
             writer.TryComplete();
         }
     }
@@ -1141,7 +1149,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         CancellationToken token, string? error = null, LlmStructuredOutputValidation? structuredOutput = null,
         LlmAgentFailureDiagnostic? failure = null)
     {
-        lock (_sync) { run.Terminal = true; }
+        lock (_sync) { EndRun(run); }
         await writer.WriteAsync(new LlmAgentTurnCompletedEvent(ThreadId, run.Id, reason,
             reason is LlmAgentCompletionReason.Completed or LlmAgentCompletionReason.ToolRequests ? null : error ?? reason.ToString())
         {
@@ -1609,6 +1617,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     {
         ArgumentNullException.ThrowIfNull(turn);
         ArgumentNullException.ThrowIfNull(turn.Input);
+        ArgumentNullException.ThrowIfNull(turn.TurnContext);
         ArgumentNullException.ThrowIfNull(turn.Attachments);
         var capabilities = _capabilities(current, turn.ModelId ?? _options.ModelId);
         HostedTools.Validate(HostedTools.WithoutUnoffered(_hostedTools, capabilities.HostedTools),
@@ -1649,6 +1658,33 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         (current.Catalog ?? []).FirstOrDefault(model => model.Id == id);
     /// <summary>A turn's input as one user message: the text the context and the transcript record.</summary>
     internal static LlmChatMessage UserMessage(LlmAgentTurnRequest turn) => new("user", TextContent(turn.Input)) { Attachments = turn.Attachments };
+    /// <summary>A turn's user message as sent: its input, then its turn context after a blank line.</summary>
+    internal static LlmChatMessage SentMessage(LlmAgentTurnRequest turn) => turn.TurnContext.Count == 0 ? UserMessage(turn)
+        : UserMessage(turn) with
+        {
+            Content = string.Join("\n\n", new[] { TextContent(turn.Input), TextContent(turn.TurnContext) }.Where(part => part.Length > 0))
+        };
+    /// <summary>
+    /// The content an adapter sends to a provider that keeps its own thread: the input, then the turn context as one text
+    /// block after a blank line, the same text <see cref="SentMessage"/> sends.
+    /// </summary>
+    internal static IReadOnlyList<LlmAgentContent> SentInput(IReadOnlyList<LlmAgentContent> input, IReadOnlyList<LlmAgentContent> turnContext) =>
+        turnContext.Count == 0 ? input : [.. input, new LlmAgentTextContent((input.Count == 0 ? "" : "\n\n") + TextContent(turnContext))];
+    /// <summary>
+    /// Marks the run terminal and returns its user and steer entries to their input alone, so a later turn never carries
+    /// this turn's context. The caller holds <c>_sync</c>.
+    /// </summary>
+    private void EndRun(LiveRun run)
+    {
+        run.Terminal = true;
+        if (run.Retained.Count == 0) return;
+        _context = _context with
+        {
+            Entries = [.. _context.Entries.Select(entry => run.Retained.TryGetValue(entry.Id, out LlmChatMessage? kept) ? entry with { Message = kept } : entry)],
+            Revision = checked(_context.Revision + 1)
+        };
+        run.Retained.Clear();
+    }
     /// <summary>The input as message text; an image URL becomes the text <c>[Image: {url}]</c>.</summary>
     private static string TextContent(IReadOnlyList<LlmAgentContent> input) => string.Join("\n", input.Select(item => item switch
     {
@@ -1662,7 +1698,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         List<string> taken = [];
         while (run.Steering.TryDequeue(out var steer))
         {
-            _context = Append(_context, new LlmAgentContextEntry(NewId(), run.Id, steer.Message));
+            var entry = new LlmAgentContextEntry(NewId(), run.Id, steer.Message);
+            _context = Append(_context, entry);
+            if (!ReferenceEquals(steer.Message, steer.Retained)) run.Retained[entry.Id] = steer.Retained;
             taken.Add(steer.SteerId);
         }
         return taken;
@@ -1835,7 +1873,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         public LlmAgentTurnRequest Turn { get; } = turn;
         public TurnTelemetry? Telemetry { get; init; }
         public CancellationTokenSource Cancellation { get; } = new();
-        public Queue<(string SteerId, LlmChatMessage Message)> Steering { get; } = new();
+        public Queue<(string SteerId, LlmChatMessage Message, LlmChatMessage Retained)> Steering { get; } = new();
+        /// <summary>The run's entries that carry turn context, each with the message the context keeps once the run ends.</summary>
+        public Dictionary<string, LlmChatMessage> Retained { get; } = new(StringComparer.Ordinal);
         public int Iterations { get; set; }
         public int UsageCalls { get; set; }
         public LlmAgentFailureKind? LocalFailure { get; set; }

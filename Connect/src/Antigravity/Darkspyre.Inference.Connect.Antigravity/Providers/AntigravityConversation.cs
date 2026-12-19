@@ -116,21 +116,25 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         CancellationToken cancellationToken = default) => NativeAgentContract.UnsupportedContinuation(cancellationToken);
 
     public Task SteerAsync(string turnId, string steerId, IReadOnlyList<LlmAgentContent> input,
-        IReadOnlyList<LlmMessageAttachment> attachments, CancellationToken cancellationToken = default)
+        IReadOnlyList<LlmAgentContent> turnContext, IReadOnlyList<LlmMessageAttachment> attachments,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrWhiteSpace(steerId);
         ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(turnContext);
         ArgumentNullException.ThrowIfNull(attachments);
-        if (attachments.Count != 0 || input.Any(item => item is not LlmAgentTextContent))
+        if (attachments.Count != 0 || input.Concat(turnContext).Any(item => item is not LlmAgentTextContent))
             throw new NotSupportedException("Antigravity steering takes text only.");
         string text = string.Join("\n", input.Cast<LlmAgentTextContent>().Select(item => item.Text));
         if (text.Length == 0) throw new ArgumentException("Steering requires input.", nameof(input));
+        // AGY gets the turn context with the steer; the saved history keeps the person's text.
+        string sentText = ManagedAgentSession.SentMessage(new LlmAgentTurnRequest { Input = input, TurnContext = turnContext }).Content;
         lock (_sync)
         {
             if (_turn is not { Closed: false } turn || turn.Id != turnId)
                 throw new LlmSteerNotAdmittedException("The requested turn is not active.");
-            turn.PendingSteers.Enqueue((steerId, text));
+            turn.PendingSteers.Enqueue((steerId, text, sentText));
         }
         return Task.CompletedTask;
     }
@@ -216,7 +220,7 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         await EnsureOpenAsync(token).ConfigureAwait(false);
         turn.PendingInput = ManagedAgentSession.UserMessage(request);
         // The decision point: before the turn's input is sent. The first turn's measure includes the opening.
-        LlmAgentContextStatus status = await _history.StatusAsync(turn.ModelId, turn.PendingInput, observe: true, token)
+        LlmAgentContextStatus status = await _history.StatusAsync(turn.ModelId, ManagedAgentSession.SentMessage(request), observe: true, token)
             .ConfigureAwait(false);
         turn.Write(new LlmAgentContextStatusEvent(ThreadId, turn.Id, status));
         if (status.NeedsCompaction is true && !Preserve && !await CompactAsync(turn).ConfigureAwait(false)) return;
@@ -225,7 +229,7 @@ internal sealed class AntigravityConversation : ILlmAgentSession
 
         AntigravityAgentSession inner = Inner();
         LlmAgentTurnRequest next = request;
-        (string SteerId, string Text)[] sent = [];
+        (string SteerId, string Text, string Sent)[] sent = [];
         while (true)
         {
             LlmAgentTurnCompletedEvent? completion = null;
@@ -287,7 +291,7 @@ internal sealed class AntigravityConversation : ILlmAgentSession
                 turn.Write(completion with { ThreadId = ThreadId, TurnId = turn.Id });
                 return;
             }
-            next = request with { Input = [new LlmAgentTextContent(string.Join("\n\n", sent.Select(steer => steer.Text)))], Attachments = [] };
+            next = request with { Input = [new LlmAgentTextContent(string.Join("\n\n", sent.Select(steer => steer.Sent)))], TurnContext = [], Attachments = [] };
         }
     }
 
@@ -464,10 +468,10 @@ internal sealed class AntigravityConversation : ILlmAgentSession
             if (_turn is not { Closed: false } turn || turn.InnerTurnId != innerTurnId) return [];
             RecordContinuation(turn);
             if (turn.PendingSteers.Count == 0) return [];
-            (string SteerId, string Text)[] taken = [.. turn.PendingSteers];
+            (string SteerId, string Text, string Sent)[] taken = [.. turn.PendingSteers];
             turn.PendingSteers.Clear();
             RecordTaken(turn, taken);
-            return [.. taken.Select(steer => steer.Text)];
+            return [.. taken.Select(steer => steer.Sent)];
         }
     }
 
@@ -481,11 +485,11 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         }
     }
 
-    private void RecordTaken(ActiveTurn turn, IReadOnlyList<(string SteerId, string Text)> taken)
+    private void RecordTaken(ActiveTurn turn, IReadOnlyList<(string SteerId, string Text, string Sent)> taken)
     {
         lock (_sync)
         {
-            foreach ((string steerId, string text) in taken)
+            foreach ((string steerId, string text, _) in taken)
             {
                 _history.Upsert(new LlmAgentContextEntry(turn.Record.Steer(), turn.Id, new("user", text)));
                 turn.Write(new LlmAgentSteerTakenEvent(ThreadId, turn.Id, steerId));
@@ -503,8 +507,9 @@ internal sealed class AntigravityConversation : ILlmAgentSession
         public ChannelWriter<LlmAgentEvent> Writer { get; } = writer;
         public CancellationToken Token { get; } = token;
         public TurnUsage Usage { get; } = new();
-        public Queue<(string SteerId, string Text)> PendingSteers { get; } = new();
-        public (string SteerId, string Text)[]? InFlight { get; set; }
+        /// <summary>Queued steers: the person's text the history keeps, and the text sent with its turn context.</summary>
+        public Queue<(string SteerId, string Text, string Sent)> PendingSteers { get; } = new();
+        public (string SteerId, string Text, string Sent)[]? InFlight { get; set; }
         public bool Closed { get; set; }
         public string? InnerTurnId { get; set; }
         // The turn's input before it is recorded; measures and compaction count it.

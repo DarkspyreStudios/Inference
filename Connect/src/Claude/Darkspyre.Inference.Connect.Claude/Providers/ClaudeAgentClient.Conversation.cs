@@ -171,9 +171,11 @@ internal sealed partial class ClaudeAgentClient
         /// history records them where the CLI takes them in, when its lifecycle reports it started.
         /// </summary>
         public async Task SteerAsync(string turnId, string steerId, IReadOnlyList<LlmAgentContent> input,
-            IReadOnlyList<LlmMessageAttachment> attachments, CancellationToken cancellationToken = default)
+            IReadOnlyList<LlmAgentContent> turnContext, IReadOnlyList<LlmMessageAttachment> attachments,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(input);
+            ArgumentNullException.ThrowIfNull(turnContext);
             ArgumentNullException.ThrowIfNull(attachments);
             ObjectDisposedException.ThrowIf(_retirement is not null, this);
             ActiveTurn turn;
@@ -190,7 +192,7 @@ internal sealed partial class ClaudeAgentClient
             }
             try
             {
-                await inner.SteerAsync(innerTurnId, steerId, input, attachments, cancellationToken);
+                await inner.SteerAsync(innerTurnId, steerId, input, turnContext, attachments, cancellationToken);
                 lock (_sync) { if (turn.Steers.TryGetValue(steerId, out SteerEntry? entry)) entry.Confirmed = true; }
             }
             catch (LlmSteerNotAdmittedException)

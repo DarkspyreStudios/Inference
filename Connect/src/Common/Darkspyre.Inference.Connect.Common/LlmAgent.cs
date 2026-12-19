@@ -303,6 +303,13 @@ public sealed record LlmAgentTurnRequest
     /// <summary>May be empty: the turn then sends the context as it is.</summary>
     public IReadOnlyList<LlmAgentContent> Input { get; init; } = [];
 
+    /// <summary>
+    /// Context sent after <see cref="Input"/> in this turn's user message, separated from it by a blank line. A session
+    /// that keeps its own context retains only <see cref="Input"/> once the turn ends, so a later turn never carries it.
+    /// </summary>
+    /// <gotcha>A provider that keeps its own thread, such as a CLI, receives it with the input and may keep it.</gotcha>
+    public IReadOnlyList<LlmAgentContent> TurnContext { get; init; } = [];
+
     /// <summary>Provider-neutral binary content supplied with this turn.</summary>
     public IReadOnlyList<LlmMessageAttachment> Attachments { get; init; } = [];
 
@@ -726,6 +733,10 @@ public interface ILlmAgentSession : IAsyncDisposable
     /// <param name="turnId">The running turn the input joins.</param>
     /// <param name="steerId">The caller's identity for this input, unique per conversation.</param>
     /// <param name="input">The input content, which cannot be empty.</param>
+    /// <param name="turnContext">
+    /// Context sent after the input, as <see cref="LlmAgentTurnRequest.TurnContext"/> is for a turn; the session's own
+    /// context retains only <paramref name="input"/> once the turn ends. Empty sends the input alone.
+    /// </param>
     /// <param name="attachments">
     /// The binary content sent with the input, as <see cref="LlmAgentTurnRequest.Attachments"/> sends a turn's.
     /// Pass none unless <see cref="LlmAgentCapabilities.SupportsSteeringAttachments"/> is
@@ -737,6 +748,7 @@ public interface ILlmAgentSession : IAsyncDisposable
         string turnId,
         string steerId,
         IReadOnlyList<LlmAgentContent> input,
+        IReadOnlyList<LlmAgentContent> turnContext,
         IReadOnlyList<LlmMessageAttachment> attachments,
         CancellationToken cancellationToken = default);
 

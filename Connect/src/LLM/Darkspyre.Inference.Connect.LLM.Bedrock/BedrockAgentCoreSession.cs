@@ -148,9 +148,13 @@ internal sealed class BedrockAgentCoreSession : ILlmAgentSession
                 yield return new LlmAgentWarningEvent(ThreadId, turnId, opening.Notice);
                 token.ThrowIfCancellationRequested();
             }
+            // The harness keeps its own thread, so the turn context goes with the input after a blank line.
+            IReadOnlyList<LlmAgentContent> input = request.TurnContext.Count == 0 ? request.Input
+                : [.. request.Input, new LlmAgentTextContent("\n\n" + string.Join("\n",
+                    request.TurnContext.OfType<LlmAgentTextContent>().Select(item => item.Text)))];
             List<HarnessMessage> messages = BuildInitialMessages(opening is null
-                ? request.Input
-                : [new LlmAgentTextContent(opening.Text), .. request.Input]);
+                ? input
+                : [new LlmAgentTextContent(opening.Text), .. input]);
             string modelId = request.ModelId ?? _initialModelId;
             LlmProviderCapabilities capabilities = BedrockAgentCoreLlmClient.ResolveCapabilities(_connection, modelId);
             bool reasoningText = (capabilities.SupportsReasoningText != InferenceSupport.Unsupported);
@@ -358,12 +362,14 @@ internal sealed class BedrockAgentCoreSession : ILlmAgentSession
         string turnId,
         string steerId,
         IReadOnlyList<LlmAgentContent> input,
+        IReadOnlyList<LlmAgentContent> turnContext,
         IReadOnlyList<LlmMessageAttachment> attachments,
         CancellationToken cancellationToken = default)
     {
         _ = turnId;
         _ = steerId;
         _ = input;
+        _ = turnContext;
         _ = attachments;
         _ = cancellationToken;
         _lifetime.ThrowIfStopping();
