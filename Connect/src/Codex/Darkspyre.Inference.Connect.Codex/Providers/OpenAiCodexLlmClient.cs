@@ -539,11 +539,10 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
 
     private static void ApplyCodexHeaders(HttpRequestMessage request, LlmConnection connection)
     {
-        LlmOAuthTokens tokens = LlmCredential.Parse(connection.Credential)?.OAuth
-            ?? throw new InvalidOperationException("Direct Codex requires ChatGPT OAuth sign-in through Darkspyre.Inference.Connect.LLM.");
+        LlmOAuthTokens tokens = LlmCredential.Parse(connection.Credential)?.OAuth ?? throw ChatGptSignInRequired();
         if (string.IsNullOrWhiteSpace(tokens.AccessToken) || string.IsNullOrWhiteSpace(tokens.AccountId))
         {
-            throw new InvalidOperationException("Direct Codex requires an OAuth access token and account ID. Sign in again.");
+            throw ChatGptSignInRequired();
         }
         ProviderHttp.ApplyHeaders(request, connection, applyApiKeyAsBearer: false);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokens.AccessToken);
@@ -552,6 +551,10 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
         request.Headers.UserAgent.ParseAdd($"Darkspyre.Inference.Connect.LLM/{CodexCompatibilityVersion}");
         request.Headers.Add("version", CodexCompatibilityVersion);
     }
+
+    private static LlmProviderException ChatGptSignInRequired() => new(
+        "This ChatGPT connection is not signed in. Sign in again in the connection's settings.",
+        LlmTransport.OpenAiCodex, HttpStatusCode.Unauthorized, providerCode: "chatgpt_sign_in_required");
 
     /// <summary>Streams one Responses turn over the persistent connection when the request has a conversation key, and
     /// over compressed HTTP otherwise or as the fallback (7.4, 7.5). The returned content owns the logical request's

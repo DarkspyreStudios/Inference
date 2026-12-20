@@ -113,11 +113,12 @@
         bool checklist = ShowsChecklist(current);
         SetupActionDescriptor[] stepActions = [.. StepActions(current)];
         SetupActionDescriptor? signIn = stepActions.FirstOrDefault(action => action.Purpose == SetupActionPurpose.Authenticate);
+        SetupActionDescriptor? signOut = stepActions.FirstOrDefault(action => action.Purpose == SetupActionPurpose.SignOut);
         // The checklist draws the prerequisite itself when the step has no sign-in action of its own.
         bool prerequisiteInChecklist = checklist && signIn is null && Settings.Interaction is SetupExternalPrerequisite;
-        // The checklist draws its sign-in action, and for a step without one its check; a test with a shown result offers "Test again".
-        SetupActionDescriptor[] tailActions = [.. stepActions.Where(action => !(checklist && (action.Purpose == SetupActionPurpose.Authenticate
-            || signIn is null && action.Purpose == SetupActionPurpose.CheckPrerequisites))
+        // The sign-in control draws its actions, and the checklist draws the check when there is no sign-in.
+        SetupActionDescriptor[] tailActions = [.. stepActions.Where(action => action.Purpose is not SetupActionPurpose.Authenticate and not SetupActionPurpose.SignOut
+            && !(checklist && signIn is null && action.Purpose == SetupActionPurpose.CheckPrerequisites)
             && !(_actionResult is not null && _resultAction?.Id == action.Id && action.Purpose == SetupActionPurpose.Test))];
     }
 
@@ -165,9 +166,8 @@
     {
         <section class="inference-settings-editor__checklist" aria-label="Setup checklist">
             <p class="inference-settings-editor__checklist-item">@InstalledLine(current!)</p>
-            @if (Known(Settings.Status.Authenticated) == true) { <p class="inference-settings-editor__checklist-item">✓ Signed in</p> }
-            else if (signIn is not null)
-            { <div><Button Disabled="@(Busy || !signIn.IsEnabled)" OnClick="() => RunActionAsync(signIn)">@signIn.DisplayName</Button></div> }
+            @if (signIn is not null)
+            { <SignInControl SignIn="signIn" SignOut="signOut" Busy="Busy" Run="RunActionAsync" /> }
             else if (Settings.Interaction is SetupExternalPrerequisite prerequisite)
             {
                 <p>@prerequisite.Instructions</p>
@@ -178,6 +178,13 @@
                 <div><Button Variant="Button.ButtonVariant.Outline" Disabled="@(Busy || !check.IsEnabled)"
                              OnClick="() => RunActionAsync(check)">@check.DisplayName</Button></div>
             }
+        </section>
+    }
+
+    @if (!checklist && signIn is not null)
+    {
+        <section class="inference-settings-editor__actions" aria-label="Sign-in">
+            <SignInControl SignIn="signIn" SignOut="signOut" Busy="Busy" Run="RunActionAsync" />
         </section>
     }
 

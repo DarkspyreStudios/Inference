@@ -1,0 +1,24 @@
+@* Shows the connection's sign-in actions. *@
+<div>
+    @if (SignOut is not null)
+    {
+        <p class="inference-settings-editor__checklist-item">✓ Signed in</p>
+        <Button Variant="Button.ButtonVariant.Outline" Disabled="@(Busy || !SignIn.IsEnabled)" OnClick="() => Run.InvokeAsync(SignIn)">Sign in again</Button>
+        <Button Variant="Button.ButtonVariant.Outline" Disabled="@Busy" OnClick="() => Run.InvokeAsync(SignOut)">Sign out</Button>
+    }
+    else
+    {
+        <Button Disabled="@(Busy || !SignIn.IsEnabled)" OnClick="() => Run.InvokeAsync(SignIn)">@SignIn.DisplayName</Button>
+    }
+</div>
+
+@code {
+    /// <summary>The connection's sign-in action.</summary>
+    [Parameter, EditorRequired] public SetupActionDescriptor SignIn { get; set; } = default!;
+    /// <summary>The sign-out action, present when the connection holds a sign-in.</summary>
+    [Parameter] public SetupActionDescriptor? SignOut { get; set; }
+    /// <summary>True while the editor is busy.</summary>
+    [Parameter] public bool Busy { get; set; }
+    /// <summary>Runs an action through the editor.</summary>
+    [Parameter, EditorRequired] public EventCallback<SetupActionDescriptor> Run { get; set; }
+}

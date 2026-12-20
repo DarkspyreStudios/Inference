@@ -437,7 +437,12 @@ model, the setup status, the sign-in state an edit clears (interaction, device c
 prerequisite flags) and, for Azure, the deployment-edited flag, runs each edit through the same per-cell setter a row's
 control calls, and puts all of it back at the first edit that is refused or throws; an exception then propagates. A batch that is
 refused changes nothing, edits made earlier and not yet saved stay, and no model is added or removed beyond the entries
-the batch names. The cells are `default` (only `true`), `context-length` and `thinking-cap` (only when the table shows
+the batch names. A signed-in subscription connection also offers **Sign in again** and **Sign out** through one shared
+action pair. Sign in again uses the provider's existing sign-in flow and replaces the saved credential only on Save.
+Sign out clears only the draft credential with the existing explicit Clear intent; Save keeps the connection, model,
+settings and external role assignments. Discarding the draft preserves the saved sign-in. A saved connection whose
+draft explicitly clears its credential can be saved signed out; a new connection with required sign-in still cannot.
+The cells are `default` (only `true`), `context-length` and `thinking-cap` (only when the table shows
 them), `temperature`, `top-p`, `top-k`, `presence-penalty`, `frequency-penalty` and `max-output-tokens` (invariant-culture
 numbers, null clears), each `supports-` switch name (`default`, `supported` or `unsupported`; null is `default`) and
 `reasoning-levels` (`default` or null for the catalog's levels, the empty text for none, otherwise comma-separated level
@@ -5239,7 +5244,13 @@ process: chat, agent sessions and model discovery fail with an `LlmProviderExcep
 401 and whose provider code is `claude_sign_in_required`, which Connect reports as
 `AuthenticationRequired`, and the `auth status` check reports signed out. In the settings editor the
 sign-in action stays offered, the model field reports `claude-subscription-sign-in-required`, and Save is
-unavailable until the connection is signed in.
+unavailable until the connection is signed in. ChatGPT reports the same typed 401 authentication-required shape when
+its OAuth credential, access token or account id is absent. Grok retains its existing authentication-required failure.
+
+A saved Claude token that the CLI refuses is classified only from structured output: a result with `is_error: true`
+and `api_error_status: 401`, or an assistant line with `error: "authentication_failed"`. Both the chat and agent lanes
+raise the same 401 `claude_sign_in_required` provider failure used for a missing token. No message, result or standard
+error text decides this classification. Other Claude errors retain their existing provider-failure behavior.
 
 Subscription prompts run in an empty temporary workspace with safe mode, tools, slash commands,
 permission prompts, and session persistence disabled. Darkspyre.Inference.Connect.LLM sends the complete prompt as BOM-free

@@ -108,11 +108,12 @@ troubleshooting text only when the person opens "Trouble signing in?".
 A step that names a `CheckPrerequisites` action, in settings whose `Status.Installed` applies, shows
 a checklist above its actions. The first item reads "✓ Installed: <executable>" once the check has
 found the tool, "Not installed" when it has not, and "Not checked yet" while the observation is
-unknown or stale; a missing tool's prerequisite shows as an interaction. The second item reads
-"✓ Signed in", or offers the step's sign-in action. A step with no sign-in action offers the
-prerequisite instructions with their recheck instead. The tail leaves out the actions the checklist
-draws. The editor runs the check once when such a step is first shown, and again after a sign-in
-completes.
+unknown or stale; a missing tool's prerequisite shows as an interaction. A connection with a sign-in uses one shared
+control in either editor. When it holds a sign-in, the control reads "✓ Signed in" and offers **Sign in again** and
+**Sign out**. Otherwise it offers the provider's sign-in button. The signed-in state is the presence of the sign-out
+action, not the last authentication check. A step with no sign-in action offers the prerequisite instructions with its
+recheck instead. The tail leaves out the actions the shared control or checklist draws. The editor runs the check once
+when such a step is first shown, and again after a sign-in completes.
 
 On a step whose `ActionIds` contains `test`, choosing a model from the `model` field's list, or
 typing one and pressing Enter or leaving the box, runs the test. Text typed into the manual box,

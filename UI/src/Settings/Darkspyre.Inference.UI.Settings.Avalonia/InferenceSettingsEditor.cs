@@ -322,15 +322,17 @@ public sealed class InferenceSettingsEditor : UserControl
         bool checklist = this.ShowsChecklist(step);
         SetupActionDescriptor[] stepActions = [.. this.StepActions(step)];
         SetupActionDescriptor? signIn = stepActions.FirstOrDefault(action => action.Purpose == SetupActionPurpose.Authenticate);
+        SetupActionDescriptor? signOut = stepActions.FirstOrDefault(action => action.Purpose == SetupActionPurpose.SignOut);
         // The checklist draws the prerequisite itself when the step has no sign-in action of its own.
         bool prerequisiteInChecklist = checklist && signIn is null && this.settings.Interaction is SetupExternalPrerequisite;
         this.RenderInteraction();
         this.interactionRegion.IsVisible = this.settings.Interaction is not null && !prerequisiteInChecklist;
         StackPanel tail = new() { Spacing = 24 };
-        if (checklist) tail.Children.Add(this.Checklist(step!, stepActions, signIn));
-        // The checklist draws its sign-in action, and for a step without one its check; a test with a shown result offers "Test again".
-        SetupActionDescriptor[] tailActions = [.. stepActions.Where(action => !(checklist && (action.Purpose == SetupActionPurpose.Authenticate
-            || signIn is null && action.Purpose == SetupActionPurpose.CheckPrerequisites))
+        if (checklist) tail.Children.Add(this.Checklist(step!, stepActions, signIn, signOut));
+        else if (signIn is not null) tail.Children.Add(SignInControl.Create(signIn, signOut, this.Busy, this.RunActionAsync));
+        // The sign-in control draws its actions, and the checklist draws the check when there is no sign-in.
+        SetupActionDescriptor[] tailActions = [.. stepActions.Where(action => action.Purpose is not SetupActionPurpose.Authenticate and not SetupActionPurpose.SignOut
+            && !(checklist && signIn is null && action.Purpose == SetupActionPurpose.CheckPrerequisites)
             && !(this.actionResult is not null && this.resultAction?.Id == action.Id && action.Purpose == SetupActionPurpose.Test))];
         if (tailActions.Length > 0) tail.Children.Add(this.Actions(tailActions));
         if (this.progress is { } current)
@@ -687,7 +689,7 @@ public sealed class InferenceSettingsEditor : UserControl
     private bool ShowsChecklist(SetupStep? step) => this.settings.Status.Installed.IsApplicable
         && this.StepActions(step).Any(action => action.Purpose == SetupActionPurpose.CheckPrerequisites);
 
-    private StackPanel Checklist(SetupStep step, SetupActionDescriptor[] stepActions, SetupActionDescriptor? signIn)
+    private StackPanel Checklist(SetupStep step, SetupActionDescriptor[] stepActions, SetupActionDescriptor? signIn, SetupActionDescriptor? signOut)
     {
         StackPanel view = new() { Spacing = 8 };
         view.Classes.Add("inference-settings-checklist");
@@ -703,13 +705,7 @@ public sealed class InferenceSettingsEditor : UserControl
             false => "Not installed",
             null => "Not checked yet",
         }, "inference-settings-checklist-item"));
-        if (Known(status.Authenticated) == true) view.Children.Add(SetupFieldInput.Text("✓ Signed in", "inference-settings-checklist-item"));
-        else if (signIn is not null)
-        {
-            Button button = Enabled(Button(signIn.DisplayName, "primary", () => this.RunActionAsync(signIn)), !this.Busy && signIn.IsEnabled);
-            button.HorizontalAlignment = HorizontalAlignment.Left;
-            view.Children.Add(button);
-        }
+        if (signIn is not null) view.Children.Add(SignInControl.Create(signIn, signOut, this.Busy, this.RunActionAsync));
         else if (this.settings.Interaction is SetupExternalPrerequisite prerequisite)
         {
             view.Children.Add(SetupFieldInput.Text(prerequisite.Instructions));

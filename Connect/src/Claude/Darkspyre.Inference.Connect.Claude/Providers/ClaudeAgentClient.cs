@@ -1561,6 +1561,10 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     case "assistant":
                         {
                             TurnTarget target = EnsureTarget();
+                            if (ClaudeCliEnvironment.SignInRejected(root))
+                            {
+                                lock (_route) target.SignInRejected = true;
+                            }
                             if (target is HostTurn { Timing: { NeedsContent: true } timing }
                                 && OptionalString(root, "error") is null
                                 && root.TryGetProperty("message", out JsonElement message)
@@ -1756,7 +1760,9 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             {
                 Emit(new LlmAgentMessageCompletedEvent(ThreadId, target.Id, $"result-{target.Id}", text));
             }
-            bool continues = target is HostTurn waiting && WaitsForSteer(waiting, root);
+            bool rejected = target is HostTurn rejectedHost
+                && (rejectedHost.SignInRejected || ClaudeCliEnvironment.SignInRejected(root));
+            bool continues = !rejected && target is HostTurn waiting && WaitsForSteer(waiting, root);
             string subtype = OptionalString(root, "subtype") ?? string.Empty;
             string? stopReason = OptionalString(root, "stop_reason") ?? OptionalString(root, "terminal_reason");
             int queuedTurns = OptionalInt32(root, "queued_turn_count") ?? 0;
@@ -1766,6 +1772,20 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 // A steer arrived as the model finished. The CLI starts the steer's own turn next, and its output
                 // continues this host turn, so the steer's reply reaches the same conversation.
                 target.Continue(usage);
+                return;
+            }
+            if (rejected)
+            {
+                LlmProviderException failure = ClaudeCliEnvironment.SignInRejectedFailure(
+                    ClaudeCliConfiguration.ErrorDetail(root, LlmCredential.Parse(_connection.Credential)), usage);
+                lock (_route)
+                {
+                    HostTurn host = (HostTurn)target;
+                    RetireSteers(host);
+                    host.Events.Writer.TryComplete(failure);
+                    _host = null;
+                    _activeTurnId = null;
+                }
                 return;
             }
             LlmAgentCompletionReason reason = subtype.Contains("interrupt", StringComparison.OrdinalIgnoreCase)
@@ -1939,6 +1959,8 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             public ClaudeStreamUsage Usage { get; private set; } = usage;
 
             public bool ReasoningText { get; } = reasoningText;
+
+            public bool SignInRejected { get; set; }
 
             /// <summary>The usage request id of the CLI turn now running inside this turn.</summary>
             public string UsageId => _parts == 0 ? $"usage-{Id}" : $"usage-{Id}-{_parts}";

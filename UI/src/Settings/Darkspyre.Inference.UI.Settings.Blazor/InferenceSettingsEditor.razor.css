@@ -62,6 +62,7 @@
 }
 
 .inference-settings-editor__checklist-item,
+::deep .inference-settings-editor__checklist-item,
 .inference-settings-editor__result-title {
     font-weight: 600;
 }
