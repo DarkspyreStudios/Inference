@@ -322,6 +322,9 @@ public sealed record LlmAgentTurnRequest
     /// <summary>The requested tier; null is Auto.</summary>
     public LlmServiceTier? ServiceTier { get; init; }
 
+    /// <summary>True asks for the model's security-access level, false for its standard level; null sends no choice.</summary>
+    public bool? SecurityAccess { get; init; }
+
     /// <summary>
     /// The number of agents a multi-agent model runs for this turn; null leaves the provider's default in place. The
     /// nearest count the model offers is sent; a model that offers none gets none.

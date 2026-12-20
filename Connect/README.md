@@ -136,7 +136,7 @@ These public surfaces are deleted: `LlmProviderService.MeasureRequestAsync`, `Co
 `LlmAgentCapabilities.SupportsSteering` replaces `Steering`.
 
 **Turn settings.** `LlmAgentTurnRequest` carries `Instructions`, `Input` (may be empty), `TurnContext`, `Attachments`, `ModelId`,
-`ReasoningLevel`, `ServiceTier`, `AgentCount`, `OutputSchema`, `Temperature`, `MaxOutputTokens` and `ToolChoice`.
+`ReasoningLevel`, `ServiceTier`, `SecurityAccess`, `AgentCount`, `OutputSchema`, `Temperature`, `MaxOutputTokens` and `ToolChoice`.
 `TurnContext` is sent after `Input` in the turn's user message, separated by a blank line. A managed session keeps
 it in that message while the turn runs, so every model step of the turn sends it, and returns the message to `Input`
 alone when the run ends; a later turn and a captured context never carry it. `SteerAsync`'s `turnContext` works the
@@ -384,12 +384,20 @@ Standard, Fast; null is Auto). `LlmProviderCapabilities.ServiceTiers` lists the 
 normalizer maps the requested tier to the nearest offered one: Auto stays Auto, an offered tier is itself, and a
 missing Economy or Fast becomes Standard when offered, else Auto. A model that offers no tier gets none. The
 Responses payload sends `service_tier` `flex` for Economy, `default` for Standard and `priority` for Fast, and nothing
-for Auto. Codex, Claude and Grok offer no tiers, so a requested tier is dropped and the turn runs. Grok never sends
-`service_tier` and does not read saved `XaiConnectionOptions`. An OpenAI API connection
+for Auto. Direct Codex offers Standard and Fast on catalog models whose `service_tiers` include `priority`. Claude and
+Grok offer no tiers, so a requested tier is dropped and the turn runs. Grok never sends `service_tier` and does not
+read saved `XaiConnectionOptions`. An OpenAI API connection
 has a Service tiers switch, `CapabilityOverrides.SupportsServiceTiers`, shown as the `Service tiers` checkbox in its
 editor. Unset, it is on for `api.openai.com` and off elsewhere; a checkbox value equal to the endpoint's default
 stores null, so the default follows a later endpoint change. With the switch on, OpenAI's endpoint offers the
 profile's tiers (the pricing page's) and another endpoint offers all four; with it off, the model offers none.
+
+**Security access.** `LlmProviderCapabilities.SecurityAccess` describes a provider-named elevated access level and
+whether the account may use it, must enroll first, cannot use it on this model, or was not offered it on any model.
+`Required` means choosing the model also chooses the level. `LlmAgentTurnRequest.SecurityAccess` is true for the
+model's elevated level, false for its standard level and null for no choice. The normalizer keeps a choice only when
+the model reports the level as available. Direct Codex maps this provider-neutral contract to Daybreak; other
+providers report no security-access offer.
 
 **Agent count.** A turn asks a multi-agent model for a number of agents with `LlmAgentTurnRequest.AgentCount`; null
 leaves the provider's default in place. `LlmProviderCapabilities.AgentCounts` lists the counts the model accepts, and
@@ -490,12 +498,10 @@ observed blocks. An absent count stays unknown, and provider-reported USD stays 
 Codex uses the same web-search serializer and observer. `CodexReplay` retains `web_search_call` type, id, status and action,
 including search queries and any returned sources. Citations remain observed `result.Citations`. The existing shared codec
 omits output-only annotations from replayed message blocks; replay carries text and the source-bearing search action.
-The capability is route-wide; no model allowlist or bypass of hosted-tool validation is added. A manually authorized
-subscription-wire qualification with compatibility `0.159.3` and `gpt-6.1-sol` accepts `tools:[{"type":"web_search"}]`, returns
-HTTP 200/`response.completed`, a completed `web_search_call` and a URL citation for a public NASA query. That qualification
-names one model; it does not assert that every subscription model offers the operation. The focused
-`DirectCodexTests.WebSearchIsMappedAndReplayedWithCitations` uses a synthetic form of that event shape, checks the requested
-tool/source include and citation output, then retains the call/action/sources and text on the next request. It makes no live call.
+The capability is route-wide; no model allowlist or bypass of hosted-tool validation is added. The focused
+`DirectCodexTests.WebSearchIsMappedAndReplayedWithCitations` uses a synthetic form of the provider's event shape, checks
+the requested tool/source include and citation output, then retains the call/action/sources and text on the next request.
+It makes no live call and establishes no subscription-model entitlement.
 
 Grok offers image generation on every model, and web and X search on models whose catalog row enables backend
 search. Its `ILlmSessionHostedTools` supplies web and X search to managed steps only, not summaries. A caller's tool
@@ -1096,7 +1102,7 @@ The package also includes `Darkspyre.Inference.Connect.TTS` for external
 PocketTTS HTTP synthesis and `Darkspyre.Inference.Connect.Audio` for external TangoFlux generation.
 They are included in the Connect product project, not separate NuGets. See
 [PocketTTS integration](#pockettts-speech) and
-[TangoFlux integration](#tangoflux-audio). The coordinated source package version is **11.21.0**.
+[TangoFlux integration](#tangoflux-audio). The coordinated source package version is **11.22.0**.
 
 The packages target .NET 11. Credentials
 for direct API transports remain owned by the host through `ILlmConnectionSource`; the connector
@@ -1617,8 +1623,10 @@ lists the same native level first, then lower native levels, then the below-mini
 lowest to highest. The first catalog/override-listed native choice in that explicit row is sent.
 For a model listing `none` and `high`, `Maximum` sends `high` and `Medium` sends `none`.
 When a model lists only `low` and `high`, `None` sends `low`; this does not disable reasoning.
-Null leaves the provider default unchanged. Missing or empty native-level observations retain
-Unknown support and send an explicit requested effort with its existing native spelling.
+Null normally leaves the provider default unchanged. Direct Codex sends the selected catalog entry's
+`default_reasoning_level` when the turn names no level; a caller-selected level still wins. Missing or empty
+native-level observations retain Unknown support and send an explicit requested effort with its existing native
+spelling.
 No shared distance/rank calculation or host-side native selection runs. The caller request and
 reported native-level catalog remain unchanged. Summary requests follow the mapped native effort.
 
@@ -1969,8 +1977,13 @@ already dispatched before that demand. Cached capability and generation readers 
 current producer. The owner compares the exact connection `Version`, nullable resolved continuation scope,
 committed/draft view and the existing endpoint/transport/credential-equivalence scope. Private model-owner
 proof is absent from that equivalence. `ReadPublished` reads only committed facts at the exact version;
-`Changed` reports committed completion/invalidation with a safe connection ID. Failed attempts publish a
-diagnostic, not a successful empty list.
+`Changed` reports committed completion/invalidation with a safe connection ID. A listing may carry the provider's
+opaque `ProviderVersion`. A response admitted under the same configuration can report a later version through
+`ObserveVersion`; the cache raises `StaleObserved` when the value differs from the published listing, or when the
+listing supplied no version. The signal is fenced by the committed scope and deduped by the last observed transition,
+so a matching version records the transition without refreshing and a later change back can signal again. The event
+runs on the reporting thread; its subscriber starts the canonical fresh read instead of running it inline. Failed
+attempts publish a diagnostic, not a successful empty list.
 
 `EnsureInitialRead` admits only the first read of an unlisted committed connection/version before source or vault
 resolution starts. Its owner-held pending publication reads as `Listed=false`, so repeated snapshot reads start no
@@ -3767,7 +3780,7 @@ Actual media, selected resources and their opaque continuation make occupancy un
 Responses, direct Codex and Bedrock Converse record the provider's reported input
 and output tokens on the continuation state (`LlmContinuationState.InputTokens` and `OutputTokens`). The
 Responses and Codex estimates do not use them: a reported count describes the earlier request it answered,
-not the one being measured. They tokenize the actual projected request and, on Codex, add the pinned 0.159.3
+not the one being measured. They tokenize the actual projected request and, on Codex, add the pinned 0.179.0
 CLI's coarse encrypted-content length approximation, and report `Estimated`. Omission descriptors are not
 replacement attachment input and do not discard the estimate. Compaction-request usage never becomes replacement occupancy. Other providers do not inherit
 this heuristic. Codex and Claude CLI estimates count inline attachments and binary tool output with
@@ -4348,7 +4361,7 @@ uncertain outcome requires readback first. The
 [generic editor example](../Common/examples/Darkspyre.Inference.Setup.Examples/README.md) compiles the
 same renderer against both Connect and Tensor. No UI framework is shipped in these packages.
 
-These contracts use the synchronized source package version 11.21.0. The old LLM setup-input/action description
+These contracts use the synchronized source package version 11.22.0. The old LLM setup-input/action description
 types were replaced by Common setup contracts in the 11.3.0-rc.1 breaking-contract release.
 Settings objects carry provider-owned unsaved-change state, the current authentication interaction and
 explicit choice capabilities for the shared Settings editor.
@@ -4586,9 +4599,13 @@ inherit Anthropic account observations. These measurements are separate from gen
 and are not public stream events.
 
 The store merges each reported bucket by its own observation time. Each observed quota or credit
-retains `Observation.ObservedAt` and `Source`; reset and expiry stay unknown unless reported. Raw Claude
-utilization uses a fraction and its reset uses Unix seconds. Codex raw utilization uses percent.
-Anthropic token remaining counts are approximate. Codex observed IDs match queried meter/window IDs.
+retains `Observation.ObservedAt` and `Source`; reset and expiry stay unknown unless reported. Summary, plan and the
+active-quota signal each keep their own latest snapshot timestamp, independently of numeric window updates. A quota
+observation that names the active Codex meter marks that meter active and the others inactive; an observation with no
+active signal leaves the earlier signal in place. Raw Claude utilization uses a fraction and its reset uses Unix
+seconds. Codex raw utilization uses percent, and Codex stream `codex.rate_limits` events enter the same observation
+owner as response headers. Anthropic token remaining counts are approximate. Codex observed IDs match queried
+meter/window IDs.
 Connection version, provider or account-scope replacement clears prior observations and fences late
 results from the old binding. A generation-owned reservation is taken before each chat, polling or
 native-session host resolution: an older asynchronous completion cannot replace a newer identity,
@@ -4631,50 +4648,42 @@ copied, or used as a fallback. Former executable endpoints (`codex`, `local://co
 paths) now fail with migration guidance. Direct Codex settings have no endpoint field: they always
 use the official endpoint, so saving an edit replaces a former value. Save requires a completed
 ChatGPT sign-in, or a saved credential that the edit keeps. Model
-discovery uses the direct authenticated catalog. A model whose catalog entry lists
-`supported_reasoning_levels` offers exactly those levels; other models offer `Minimal` to `ExtraHigh`.
+discovery uses the direct authenticated catalog. Entries are ordered by the provider's priority, with a stable
+catalog-order tie break. A model whose catalog entry lists `supported_reasoning_levels` offers exactly those levels;
+other models offer `Minimal` to `ExtraHigh`. The catalog also supplies each model's default reasoning effort and
+verbosity, Fast service-tier offer, Daybreak security-access offer, short notice and usable share of its context
+window. The listing retains the provider's ETag as its version.
 
-The adapter targets Codex CLI `0.159.3`, independently of the Inference package version.
+The adapter targets Codex CLI `0.179.0`, independently of the Inference package version.
 Its `User-Agent`, `version` header and catalog `client_version` use that same version for discovery,
 generation and account usage. Additional `version` and `User-Agent` headers are reserved on this
 transport; other custom headers retain their existing policy. The reviewed upstream baseline is
-[`rust-v0.159.3`](https://github.com/openai/codex/releases/tag/rust-v0.159.3), source commit
-`01fc69f4026735edfdf6789820549727a4867b11`. A model with `supports_experimental_context` uses its
-`max_context_window`. Other catalog limits use `context_window`, falling back to `max_context_window` only when the
-former is absent or null. Positive reported limits are physical
-context limits, not an invented usable-context or compaction budget. Unknown limits remain null.
-Matching the version does not establish full CLI tooling or endpoint parity.
-The focused direct-Codex regression verifies the same pin on catalog, generation and account-usage
-requests through the public facade. Selected catalog reasoning, summary and input-modality facts
-reach model capabilities; admitted reasoning controls reach generation. Its synthetic HTTP responses do not
-establish live subscription entitlement or endpoint acceptance.
-The existing ConsoleTester at source `3a52055` completes direct device OAuth sign-in and
-discovers seven actual models with its independent vault credential. Its selected `gpt-6-luna`
-passes all four existing protocol checks: a complete function call retains continuation state,
-the document tool result supplies its verification word, multiple assistant states replay without
-server-stored history, and an image prompt completes. The tester exits successfully with JSON
-reflection disabled and no retries. Installed Codex CLI and the adapter pin both report `0.159.3`.
-These results qualify the selected catalog/tool/content/replay routes, not every model, credential
-refresh, managed-session compaction, other platforms or complete CLI tooling parity.
+[`rust-v0.179.0`](https://github.com/openai/codex/releases/tag/rust-v0.179.0). A model with
+`supports_experimental_context` uses its `max_context_window`. Other catalog limits use `context_window`, falling back
+to `max_context_window` only when the former is absent or null. A whole-number
+`effective_context_window_percent` from 1 through 100 reduces that physical limit to the usable context window.
+Unknown limits remain null. Matching the version does not establish full CLI tooling or endpoint parity.
+
+A turn with no explicit reasoning or answer-length choice uses the catalog's defaults when the model supports them.
+The request carries a model's advertised standard or Daybreak access program only when the session choice and model
+offer require it. A required-Daybreak model always sends its advertised Daybreak level. Fast mode remains the
+provider-neutral service-tier choice and sends the provider's `priority` tier.
 
 Upstream defines the release number in `codex-rs/Cargo.toml` under `[workspace.package]`.
-The [main-branch source](https://github.com/openai/codex/blob/2635431edbd43279a4da9c1199456758fbbc8ad3/codex-rs/Cargo.toml#L161-L162)
-contains the placeholder `0.0.0`; the
-[selected release source](https://github.com/openai/codex/blob/01fc69f4026735edfdf6789820549727a4867b11/codex-rs/Cargo.toml#L160-L161)
-contains `0.159.3`. The
-[release workflow](https://github.com/openai/codex/blob/2635431edbd43279a4da9c1199456758fbbc8ad3/.github/workflows/rust-release.yml#L11-L55)
-runs on `rust-v*.*.*` tags and blocks the build unless the tag without `rust-v` exactly matches
-the Cargo package version. Cargo supplies that package metadata to `env!("CARGO_PKG_VERSION")`,
-which upstream uses for its
-[User-Agent](https://github.com/openai/codex/blob/01fc69f4026735edfdf6789820549727a4867b11/codex-rs/login/src/auth/default_client.rs#L156-L165)
-and [version header](https://github.com/openai/codex/blob/01fc69f4026735edfdf6789820549727a4867b11/codex-rs/model-provider-info/src/lib.rs#L532-L535).
-There is no separate release-version build override in this path. Connect's compatibility pin
-matches the selected release metadata, not main's placeholder or the Inference package version.
+The tagged release source carries `0.179.0` as the Cargo workspace package version. The release workflow runs on
+`rust-v*.*.*` tags and requires the tag to match that package version. Cargo supplies the same metadata to upstream's
+`User-Agent` and `version` header. Connect's compatibility pin matches the selected release metadata, not the
+Inference package version.
 
 Chat and managed agents share SSE request mapping, attachments, tool definitions, reasoning level,
 JSON Schema, and ordered opaque response-state replay. Requests use `store: false`; the library
-does not retrieve server history or send `previous_response_id`. `ConversationKey` provides cache
-affinity only; managed sessions use `ThreadId`. Temperature, top-p and output-limit enforcement
+does not retrieve server history or send `previous_response_id`. A request with a `ConversationKey` uses one
+adapter-owned persistent Responses socket for its endpoint, account and conversation when that socket is available.
+The socket negotiates per-message compression, carries one request at a time and retains the provider's turn-routing
+token only for the same managed turn. A credential change fences the old socket. A failure before the first response
+message falls back once to a zstd-compressed HTTP request and holds that conversation on HTTP for five minutes; a
+failure after output begins is reported and is never replayed. Requests without a conversation key stay on HTTP.
+Managed sessions use `ThreadId` as the conversation key. Temperature, top-p and output-limit enforcement
 are `Unknown` for this direct endpoint. Explicit values reach the existing Responses fields
 unchanged. Unknown admission does not promise endpoint acceptance or output-limit enforcement.
 JSON-object mode remains unsupported because the adapter has no mapping for it.

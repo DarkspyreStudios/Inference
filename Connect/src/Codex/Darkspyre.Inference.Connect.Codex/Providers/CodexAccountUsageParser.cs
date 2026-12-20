@@ -10,13 +10,13 @@ internal static class CodexAccountUsageParser
     {
         var quotas = new List<LlmQuotaWindow>();
         var credits = new List<LlmCreditBalance>();
-        AddLimits(Object(root, "rate_limit"), "codex", quotas);
+        AddLimits(Object(root, "rate_limit"), "codex", quotas, retrievedAt, "codex-account-usage");
         if (root.TryGetProperty("additional_rate_limits", out var additional) && additional.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in additional.EnumerateArray())
             {
                 string? meter = String(item, "metered_feature") ?? String(item, "limit_name");
-                if (meter is not null) { AddLimits(Object(item, "rate_limit"), meter, quotas); }
+                if (meter is not null) { AddLimits(Object(item, "rate_limit"), meter, quotas, retrievedAt, "codex-account-usage"); }
             }
         }
         var balance = Object(root, "credits");
@@ -28,7 +28,8 @@ internal static class CodexAccountUsageParser
                 DisplayName = "Workspace credits",
                 Remaining = Decimal(balance, "balance"),
                 HasCredits = Boolean(balance, "has_credits"),
-                IsUnlimited = Boolean(balance, "unlimited")
+                IsUnlimited = Boolean(balance, "unlimited"),
+                Observation = new() { ObservedAt = retrievedAt, Source = "codex-account-usage" }
             });
         }
         if (Number(Object(root, "rate_limit_reset_credits"), "available_count") is long count && count >= 0)
@@ -39,7 +40,8 @@ internal static class CodexAccountUsageParser
                 DisplayName = "Rate-limit resets",
                 Remaining = count,
                 Unit = "resets",
-                HasCredits = count > 0
+                HasCredits = count > 0,
+                Observation = new() { ObservedAt = retrievedAt, Source = "codex-account-usage" }
             });
         }
         return new()
@@ -52,7 +54,21 @@ internal static class CodexAccountUsageParser
         };
     }
 
-    private static void AddLimits(JsonElement limits, string meter, List<LlmQuotaWindow> quotas)
+    public static LlmAccountUsageSnapshot? ParseRateLimitEvent(JsonElement root, DateTimeOffset retrievedAt)
+    {
+        string meter = String(root, "metered_limit_name") ?? String(root, "limit_name") ?? "codex";
+        JsonElement limits = Object(root, "rate_limit");
+        if (limits.ValueKind != JsonValueKind.Object) limits = Object(root, "rate_limits");
+        if (limits.ValueKind != JsonValueKind.Object && root.ValueKind == JsonValueKind.Object
+            && (root.TryGetProperty("primary_window", out _) || root.TryGetProperty("secondary_window", out _)))
+            limits = root;
+        var quotas = new List<LlmQuotaWindow>();
+        AddLimits(limits, meter, quotas, retrievedAt, "codex-rate-limits-event", isActive: true);
+        return quotas.Count == 0 ? null : new() { RetrievedAt = retrievedAt, Quotas = quotas };
+    }
+
+    private static void AddLimits(JsonElement limits, string meter, List<LlmQuotaWindow> quotas,
+        DateTimeOffset observedAt, string source, bool? isActive = null)
     {
         foreach (string name in new[] { "primary_window", "secondary_window" })
         {
@@ -67,13 +83,15 @@ internal static class CodexAccountUsageParser
                 Id = meter + ":" + name.Replace("_window", "", StringComparison.Ordinal),
                 DisplayName = meter + " (" + name.Replace("_window", "", StringComparison.Ordinal) + ")",
                 MeterId = meter,
+                IsActive = isActive,
                 UsedFraction = used,
                 RemainingFraction = used is null ? null : 1d - used,
                 WindowDuration = seconds is >= 0 and <= 315576000 ? TimeSpan.FromSeconds(seconds.Value) : null,
                 ResetsAt = reset is >= -62135596800 and <= 253402300799 ? DateTimeOffset.FromUnixTimeSeconds(reset.Value) : null,
                 State = Boolean(limits, "allowed") == false || Boolean(limits, "limit_reached") == true
                     ? LlmQuotaState.Exhausted : used is null ? LlmQuotaState.Unknown
-                    : used >= 1d ? LlmQuotaState.Exhausted : LlmQuotaState.Available
+                    : used >= 1d ? LlmQuotaState.Exhausted : LlmQuotaState.Available,
+                Observation = new() { ObservedAt = observedAt, Source = source }
             });
         }
     }

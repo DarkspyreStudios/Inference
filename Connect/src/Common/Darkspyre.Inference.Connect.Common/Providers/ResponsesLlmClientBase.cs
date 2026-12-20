@@ -314,6 +314,7 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
             LlmCredential? credential;
             string[] secrets;
             LlmStreamEvent? observation;
+            LlmStreamEvent? versionObservation;
             try
             {
                 httpRequest = new(HttpMethod.Post, BuildRequestUri(connection, request)) { Content = RequestJson.Content(payload) };
@@ -321,14 +322,17 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                 credential = LlmCredential.Parse(connection.Credential);
                 timing = request.Telemetry?.Begin();
                 timing?.Sent();
-                response = await Http.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+                response = await SendResponsesAsync(httpRequest, payload, connection, request, cancellationToken).ConfigureAwait(false);
                 secrets = [.. httpRequest.Headers.SelectMany(header => header.Value), .. payloadSecrets,
                     .. AdditionalProtectedValues(connection)];
                 observation = ObserveAccountUsage(response) is { } observed
                     ? consumption.Publish<LlmStreamEvent>(new AccountUsageObservedEvent(observed)) : null;
+                versionObservation = ObserveModelListVersion(response) is { } version
+                    ? consumption.Publish<LlmStreamEvent>(new ModelListVersionObservedEvent(version)) : null;
             }
             catch (Exception error) { failure = error; throw; }
             if (observation is not null) yield return observation;
+            if (versionObservation is not null) yield return versionObservation;
             try
             {
                 await ThrowIfUnsuccessfulAsync(response, credential, secrets, cancellationToken).ConfigureAwait(false);
@@ -374,6 +378,20 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
             }
         }
     }
+
+    /// <summary>Sends a Responses request and returns its response, whose content is the SSE body.</summary>
+    protected virtual Task<HttpResponseMessage> SendResponsesAsync(HttpRequestMessage request, JsonObject payload,
+        LlmConnection connection, LlmChatRequest chat, CancellationToken cancellationToken) =>
+        Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+    /// <summary>An account-usage reading carried by a stream event, or null.</summary>
+    protected virtual LlmAccountUsageSnapshot? ObserveStreamUsage(string? type, JsonElement root) => null;
+
+    /// <summary>The provider's current model-list version carried by a response, or null.</summary>
+    protected virtual string? ObserveModelListVersion(HttpResponseMessage response) => null;
+
+    /// <summary>The provider's current model-list version carried by a stream event, or null.</summary>
+    protected virtual string? ObserveModelListVersion(string? type, JsonElement root) => null;
 
     /// <summary>How long the stream may stay silent before the step fails, and the provider code of that failure, or null
     /// for no limit. Default null.</summary>
@@ -479,6 +497,10 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                     observedModel = ObservedModel.Read(modelResponse, "model", Transport, connection,
                         credential, response.RequestMessage, observedModel, secrets);
                 if (ObserveStreamEvent(type, root, response) is { } eventFailure) throw eventFailure;
+                if (ObserveStreamUsage(type, root) is { } usage)
+                    yield return consumption.Publish<LlmStreamEvent>(new AccountUsageObservedEvent(usage));
+                if (ObserveModelListVersion(type, root) is { } version)
+                    yield return consumption.Publish<LlmStreamEvent>(new ModelListVersionObservedEvent(version));
                 foreach (LlmStreamEvent observed in hosted.Observe(root))
                 {
                     timing?.Observe(observed, received);

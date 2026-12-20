@@ -72,6 +72,12 @@ internal sealed record LlmChatRequest
     /// <summary>The requested tier after normalization: one the model offers, or null when none is sent.</summary>
     public LlmServiceTier? ServiceTier { get; init; }
 
+    /// <summary>The requested security-access choice, or null to send no choice.</summary>
+    public bool? SecurityAccess { get; init; }
+
+    /// <summary>The agent turn this request belongs to, or null outside an agent turn.</summary>
+    internal Guid? TurnId { get; init; }
+
     /// <summary>The requested agent count after normalization: one the model offers, or null when none is sent.</summary>
     public int? AgentCount { get; init; }
 

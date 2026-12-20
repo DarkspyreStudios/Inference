@@ -23,6 +23,26 @@ public sealed class LlmModelListCache : IDisposable, IAsyncDisposable
     /// do not start another refresh in response to each publication.</gotcha>
     public event Action<string>? Changed;
 
+    /// <summary>Reports a new provider model-list version for the committed listing's configuration.</summary>
+    /// <gotcha>Raised on the reporting thread; start the refresh, do not run it inline.</gotcha>
+    public event Action<string>? StaleObserved;
+
+    internal void ObserveVersion(string connectionId, ModelListScope scope, string version)
+    {
+        bool notify = false;
+        lock (_gate)
+        {
+            if (!_disposed && _entries.TryGetValue(("committed", connectionId), out Entry? entry)
+                && entry.Current.Scope == scope && entry.Current.Published is { Listed: true, Listing: { } listing })
+            {
+                Epoch epoch = entry.Current;
+                notify = listing.ProviderVersion != version && epoch.SignalledVersion != version;
+                epoch.SignalledVersion = version;
+            }
+        }
+        if (notify) StaleObserved?.Invoke(connectionId);
+    }
+
     /// <summary>Reads already-published committed facts at the exact connection version, without provider work.</summary>
     public LlmPublishedModelList? ReadPublished(string connectionId, string version)
     {
@@ -233,6 +253,7 @@ public sealed class LlmModelListCache : IDisposable, IAsyncDisposable
                 {
                     CheckEpochLocked(key, entry, epoch, operation.Token);
                     epoch.Published = new(epoch.Scope.Version, true, listing, diagnostic);
+                    epoch.SignalledVersion = null;
                     completion.TrySetResult(listing);
                 }
                 notify = true;
@@ -363,6 +384,7 @@ public sealed class LlmModelListCache : IDisposable, IAsyncDisposable
             _entries.Clear();
             _retirements.Clear();
             Changed = null;
+            StaleObserved = null;
         }
         return new(_lifetime.RetireAsync(async () =>
         {
@@ -390,6 +412,7 @@ public sealed class LlmModelListCache : IDisposable, IAsyncDisposable
         internal ModelListScope Scope { get; } = scope;
         internal Epoch? Next { get; set; }
         internal LlmPublishedModelList? Published { get; set; }
+        internal string? SignalledVersion { get; set; }
         internal Dictionary<ModelCatalogFamily, Task<LlmModelListing>> Families { get; } = [];
     }
 

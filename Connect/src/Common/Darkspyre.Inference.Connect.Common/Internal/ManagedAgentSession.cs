@@ -1294,6 +1294,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             PromptCache = new LlmPromptCacheHint { Scope = LlmPromptCacheScope.Conversation },
             ReasoningLevel = turn.ReasoningLevel,
             ServiceTier = turn.ServiceTier,
+            SecurityAccess = turn.SecurityAccess,
             AgentCount = turn.AgentCount,
             Temperature = turn.Temperature,
             MaxOutputTokens = turn.MaxOutputTokens,
@@ -1349,7 +1350,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         lock (_sync)
         {
             context = _context;
-            request = Request(current, context, run.Turn, firstStep: run.Iterations == 0);
+            request = Request(current, context, run.Turn, firstStep: run.Iterations == 0) with { TurnId = Guid.Parse(run.Id) };
             measured = Request(current, context, run.Turn);
         }
         ContextEstimate? estimate = await EstimateAsync(current, measured, resources, token).ConfigureAwait(false);

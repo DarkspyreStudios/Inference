@@ -501,6 +501,7 @@ public sealed partial class LlmProviderService : ILlmTextTokenizer, IDisposable,
         // The catalog is attached first: it can narrow what the model accepts, such as its reasoning levels.
         request = LlmCapabilityOverrideLookup.WithModelDefaults(request, connection);
         request = LlmRequestNormalizer.Normalize(connection, request, client.GetCapabilities(connection, request.ModelId));
+        ModelListScope modelListScope = ModelListScopeFor(connection);
         IAsyncEnumerable<LlmStreamEvent> stream = client.StreamAsync(connection, request, cancellationToken);
         IAsyncEnumerator<LlmStreamEvent> enumerator = stream.GetAsyncEnumerator(cancellationToken);
         bool exposed = false;
@@ -518,6 +519,8 @@ public sealed partial class LlmProviderService : ILlmTextTokenizer, IDisposable,
                     connection.CacheAdmission?.Check(connection, request.ExplicitCache);
                     if (streamEvent is AccountUsageObservedEvent observed)
                     { observationBinding?.Record(observed.Snapshot); continue; }
+                    if (streamEvent is ModelListVersionObservedEvent version)
+                    { _modelLists.ObserveVersion(connectionId, modelListScope, version.Version); continue; }
                     projected = streamEvent is LlmChatCompletionEvent completion
                         ? new LlmChatCompletionEvent(SanitizeDiagnostics(completion.Result, connection) with
                         {

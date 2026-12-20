@@ -17,6 +17,7 @@ internal static class CodexRateLimitHeaders
             { meters.Add(key[2..^suffix.Length]); }
         }
         string? reached = AccountUsageValues.Header(headers, "x-codex-rate-limit-reached-type");
+        string? active = AccountUsageValues.Header(headers, "x-codex-active-limit")?.Replace('-', '_');
         foreach (string meter in meters.Order(StringComparer.Ordinal))
         {
             foreach (string window in new[] { "primary", "secondary" })
@@ -31,11 +32,13 @@ internal static class CodexRateLimitHeaders
                 if (percent is null && duration is null && reset is null) { continue; }
                 double? fraction = percent is null ? null : Math.Clamp((double)percent.Value / 100, 0, 1);
                 string id = meter.Replace('-', '_');
+                string? displayName = AccountUsageValues.Header(headers, "x-" + meter + "-limit-name")?.Trim();
                 quotas.Add(new()
                 {
                     Id = id + ":" + window,
                     MeterId = id,
-                    DisplayName = id + " (" + window + ")",
+                    DisplayName = string.IsNullOrEmpty(displayName) ? id + " (" + window + ")" : displayName + " (" + window + ")",
+                    IsActive = active is null ? null : active == id,
                     UsedFraction = fraction,
                     RemainingFraction = fraction is null ? null : 1 - fraction,
                     WindowDuration = duration,
@@ -80,6 +83,14 @@ internal static class CodexRateLimitHeaders
                 Observation = new() { ObservedAt = observedAt, Source = "codex-quota-headers" }
             });
         }
-        return AccountUsageValues.Snapshot(observedAt, quotas, credits);
+        string? promo = AccountUsageValues.Header(headers, "x-codex-promo-message")?.Trim();
+        string? summary = string.IsNullOrEmpty(promo) ? null : AccountUsageSanitizer.Sanitize(promo, null);
+        return quotas.Count == 0 && credits.Count == 0 && summary is null ? null : new()
+        {
+            RetrievedAt = observedAt,
+            Quotas = quotas,
+            Credits = credits,
+            Summary = summary
+        };
     }
 }

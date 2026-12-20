@@ -16,7 +16,11 @@ public sealed record LlmModelReservationState(string ModelId, bool Loaded, IRead
 /// <param name="SupportsReservations">Whether this endpoint explicitly supports named reservations.</param>
 /// <param name="ReservationModels">Public coordination state, including held models no longer available.</param>
 public sealed record LlmModelListing(IReadOnlyList<LlmModel> Models, bool SupportsReservations,
-    IReadOnlyList<LlmModelReservationState> ReservationModels);
+    IReadOnlyList<LlmModelReservationState> ReservationModels)
+{
+    /// <summary>The provider's version of this listing, such as its ETag, or null when it gives none.</summary>
+    public string? ProviderVersion { get; init; }
+}
 
 /// <summary>The owner's pending or completed immutable listing and safe diagnostic.</summary>
 /// <param name="Version">The exact admitted connection version.</param>

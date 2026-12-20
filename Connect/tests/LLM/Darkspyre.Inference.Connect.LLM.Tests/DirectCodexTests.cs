@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -20,8 +21,8 @@ public sealed class DirectCodexTests
         int generations = 0;
         using var handler = new Handler(request =>
         {
-            Assert.Equal("0.159.3", Assert.Single(request.Headers.GetValues("version")));
-            Assert.Equal("Darkspyre.Inference.Connect.LLM/0.159.3", request.Headers.UserAgent.ToString());
+            Assert.Equal("0.179.0", Assert.Single(request.Headers.GetValues("version")));
+            Assert.Equal("Darkspyre.Inference.Connect.LLM/0.179.0", request.Headers.UserAgent.ToString());
             Assert.Equal("account", Assert.Single(request.Headers.GetValues("ChatGPT-Account-ID")));
             Assert.Equal("darkspyre-inference-connect", Assert.Single(request.Headers.GetValues("originator")));
             Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
@@ -31,14 +32,21 @@ public sealed class DirectCodexTests
             if (path == "/backend-api/codex/models")
             {
                 Assert.Equal(HttpMethod.Get, request.Method);
-                Assert.Equal("?client_version=0.159.3", request.RequestUri.Query);
-                return Json("""
+                Assert.Equal("?client_version=0.179.0", request.RequestUri.Query);
+                HttpResponseMessage catalog = Json("""
                     {"models":[
-                        {"slug":"model","display_name":"Selected model","context_window":null,"max_context_window":65536,
-                         "supported_reasoning_levels":[{"effort":"low"}],"supports_reasoning_summary_parameter":false,"input_modalities":["text"]},
+                        {"slug":"first","display_name":"First model","priority":1,"context_window":32000},
+                        {"slug":"model","display_name":"Selected model","priority":2,"context_window":100000,
+                         "effective_context_window_percent":95,"supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}],
+                         "default_reasoning_level":"medium","support_verbosity":true,"default_verbosity":"low",
+                         "supports_reasoning_summary_parameter":false,"input_modalities":["text"],
+                         "available_access_programs":{"cyber":["standard","daybreak_blue"],"daybreak_availability":"available"},
+                         "service_tiers":[{"id":"priority"}],"availability_nux":{"message":"Preview notice"}},
                         {"slug":"hidden","visibility":"hide","context_window":100000}
                     ]}
                     """);
+                catalog.Headers.ETag = new("\"catalog-a\"");
+                return catalog;
             }
             if (path == "/backend-api/wham/usage")
             {
@@ -54,22 +62,39 @@ public sealed class DirectCodexTests
             Assert.Equal("conversation", Assert.Single(request.Headers.GetValues("session-id")));
             Assert.Equal("text/event-stream", request.Headers.Accept.ToString());
             generations++;
-            return Sse(Completed);
+            Assert.Contains("zstd", request.Content!.Headers.ContentEncoding);
+            HttpResponseMessage generation = Sse(Completed);
+            generation.Headers.TryAddWithoutValidation("x-codex-primary-used-percent", "25");
+            generation.Headers.TryAddWithoutValidation("x-codex-primary-window-minutes", "300");
+            generation.Headers.TryAddWithoutValidation("x-codex-active-limit", "codex");
+            generation.Headers.TryAddWithoutValidation("x-codex-promo-message", "Current plan message");
+            generation.Headers.TryAddWithoutValidation("x-models-etag", "\"catalog-b\"");
+            return generation;
         });
         using var http = new HttpClient(handler);
         var client = new OpenAiCodexLlmClient(http);
         await using var providers = new LlmProviderService(new Source(Connection()), [client]);
 
-        LlmModel model = Assert.Single(await providers.ListModelsAsync("codex"));
-        Assert.Equal("model", model.Id);
+        LlmModelListing direct = await client.ListModelsAsync(Connection());
+        Assert.Equal("\"catalog-a\"", direct.ProviderVersion);
+        IReadOnlyList<LlmModel> models = await providers.ListModelsAsync("codex");
+        Assert.Equal(["first", "model"], models.Select(item => item.Id));
+        LlmModel model = models[1];
         Assert.Equal("Selected model", model.DisplayName);
-        Assert.Equal(65536, model.MaxContextTokens);
+        Assert.Equal(95000, model.MaxContextTokens);
+        Assert.Equal("Preview notice", model.Notice);
         LlmProviderCapabilities capabilities = await providers.GetModelCapabilitiesAsync("codex", model.Id);
-        Assert.Equal(LlmReasoningLevel.Low, Assert.Single(capabilities.ReasoningLevels));
+        Assert.Equal([LlmReasoningLevel.Low, LlmReasoningLevel.Medium], capabilities.ReasoningLevels.Order());
+        Assert.Equal([LlmServiceTier.Standard, LlmServiceTier.Fast], capabilities.ServiceTiers.Order());
+        Assert.Equal(LlmSecurityAccessState.Available, capabilities.SecurityAccess!.State);
+        Assert.False(capabilities.SecurityAccess.Required);
         Assert.Equal(InferenceSupport.Unsupported, capabilities.SupportsReasoningText);
         Assert.Equal(InferenceSupport.Unsupported, capabilities.SupportsPromptImages);
 
-        LlmChatRequest prompt = Request() with { ReasoningLevel = LlmReasoningLevel.Low, ConversationKey = "conversation" };
+        LlmChatRequest prompt = Request() with
+        {
+            ConversationKey = "conversation", ServiceTier = LlmServiceTier.Fast, SecurityAccess = true
+        };
         LlmChatResult result = await providers.CompleteAsync("codex", prompt);
         Assert.Equal(LlmCompletionStatus.Completed, result.Status);
         Assert.Equal("Hello", result.Text);
@@ -77,16 +102,22 @@ public sealed class DirectCodexTests
         {
             Assert.Equal("model", sent.RootElement.GetProperty("model").GetString());
             Assert.False(sent.RootElement.GetProperty("store").GetBoolean());
-            Assert.Equal("low", sent.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
+            Assert.Equal("medium", sent.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
             Assert.False(sent.RootElement.GetProperty("reasoning").TryGetProperty("summary", out _));
+            Assert.Equal("low", sent.RootElement.GetProperty("text").GetProperty("verbosity").GetString());
+            Assert.Equal("priority", sent.RootElement.GetProperty("service_tier").GetString());
+            Assert.Equal("daybreak_blue", sent.RootElement.GetProperty("access_programs").GetProperty("cyber").GetString());
         }
         Assert.Equal(1, generations);
         await providers.CompleteAsync("codex", prompt with { ReasoningLevel = LlmReasoningLevel.High });
         using (JsonDocument sent = JsonDocument.Parse(handler.Body!))
         {
-            Assert.Equal("low", sent.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
+            Assert.Equal("medium", sent.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
         }
         Assert.Equal(2, generations);
+        LlmAccountUsageSnapshot observed = (await providers.GetObservedAccountUsageAsync("codex"))!;
+        Assert.Equal("Current plan message", observed.Summary);
+        Assert.All(observed.Quotas, quota => Assert.True(quota.IsActive));
 
         LlmAccountUsageSnapshot usage = await providers.GetAccountUsageAsync("codex");
         Assert.Equal("plus", usage.Plan);
@@ -176,7 +207,7 @@ public sealed class DirectCodexTests
         LlmCitation citation = Assert.Single(first.Citations);
         Assert.Equal("https://www.nasa.gov/humans-in-space/artemis/", citation.Url);
         Assert.Equal("NASA Artemis", citation.Title);
-        Assert.Equal("0.159.3", handler.Headers["version"]);
+        Assert.Equal("0.179.0", handler.Headers["version"]);
         using (JsonDocument sent = JsonDocument.Parse(handler.Body!))
         {
             Assert.Equal("web_search", Assert.Single(sent.RootElement.GetProperty("tools").EnumerateArray()).GetProperty("type").GetString());
@@ -339,11 +370,22 @@ public sealed class DirectCodexTests
             Calls++;
             Uri = request.RequestUri;
             Method = request.Method;
-            Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            Body = request.Content is null ? null : await ReadBodyAsync(request.Content, cancellationToken);
             if (Body is not null) { Bodies.Add(Body); }
             Headers = request.Headers.ToDictionary(header => header.Key, header => string.Join(",", header.Value), StringComparer.OrdinalIgnoreCase);
             if (Headers.TryGetValue("Authorization", out var authorization)) { AuthorizationHistory.Add(authorization); }
             return Response(request);
+        }
+
+        private static async Task<string> ReadBodyAsync(HttpContent content, CancellationToken cancellationToken)
+        {
+            byte[] bytes = await content.ReadAsByteArrayAsync(cancellationToken);
+            if (!content.Headers.ContentEncoding.Contains("zstd", StringComparer.OrdinalIgnoreCase))
+                return Encoding.UTF8.GetString(bytes);
+            using var compressed = new MemoryStream(bytes);
+            await using var zstd = new ZstandardStream(compressed, CompressionMode.Decompress);
+            using var reader = new StreamReader(zstd, Encoding.UTF8);
+            return await reader.ReadToEndAsync(cancellationToken);
         }
     }
 }
