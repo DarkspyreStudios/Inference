@@ -822,9 +822,9 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
     {
         lock (_entriesGate)
         {
-            if (closeSocket) { CloseSocket(entry); }
             if (ReferenceEquals(entry.Lease, lease))
             {
+                if (closeSocket) { CloseSocket(entry); }
                 entry.Lease = null;
                 if (entry.RetireSocket) { CloseSocket(entry); entry.RetireSocket = false; }
             }
