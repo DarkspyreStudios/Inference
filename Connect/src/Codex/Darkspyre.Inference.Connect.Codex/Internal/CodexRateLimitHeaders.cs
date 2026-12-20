@@ -5,6 +5,23 @@ namespace Darkspyre.Inference.Connect.LLM.Internal;
 /// <summary>Reads the Codex quota and workspace-credit headers of a ChatGPT subscription response.</summary>
 internal static class CodexRateLimitHeaders
 {
+    /// <summary>Reports a limit only when this response identifies one exhausted window.</summary>
+    internal static LlmLimitFact? FailureLimit(HttpResponseHeaders headers, DateTimeOffset observedAt)
+    {
+        string? reached = AccountUsageValues.Header(headers, "x-codex-rate-limit-reached-type");
+        if (reached is "workspace_owner_credits_depleted" or "workspace_member_credits_depleted")
+            return new(LlmLimitKind.Credits, null);
+        if (reached is not ("rate_limit_reached" or "workspace_owner_usage_limit_reached" or "workspace_member_usage_limit_reached"))
+            return null;
+        LlmQuotaWindow[] exhausted = Parse(headers, observedAt)?.Quotas
+            .Where(window => window.State == LlmQuotaState.Exhausted && window.IsActive != false).ToArray() ?? [];
+        if (exhausted.Length != 1) return new(LlmLimitKind.Usage, null);
+        LlmQuotaWindow window = exhausted[0];
+        LlmLimitKind kind = window.WindowDuration == TimeSpan.FromDays(1) ? LlmLimitKind.DailyUsage
+            : window.WindowDuration == TimeSpan.FromDays(7) ? LlmLimitKind.WeeklyUsage : LlmLimitKind.Usage;
+        return new(kind, window.ResetsAt?.ToUniversalTime());
+    }
+
     internal static LlmAccountUsageSnapshot? Parse(HttpResponseHeaders headers, DateTimeOffset observedAt)
     {
         var quotas = new List<LlmQuotaWindow>();

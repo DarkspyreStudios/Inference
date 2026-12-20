@@ -37,6 +37,30 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
         CodexRateLimitHeaders.Parse(response.Headers,
             (response.Content as CodexRequestContent)?.HandshakeAt ?? DateTimeOffset.UtcNow);
 
+    protected override async Task ThrowIfUnsuccessfulAsync(HttpResponseMessage response, LlmCredential? credential,
+        IReadOnlyList<string> secrets, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await base.ThrowIfUnsuccessfulAsync(response, credential, secrets, cancellationToken).ConfigureAwait(false);
+        }
+        catch (LlmProviderException failure) when ((CodexRateLimitHeaders.FailureLimit(response.Headers, DateTimeOffset.UtcNow)
+            ?? (response.StatusCode == HttpStatusCode.TooManyRequests ? new LlmLimitFact(LlmLimitKind.Rate, null) : null)) is { } limit)
+        {
+            throw new LlmProviderException(failure.Message, failure.Transport, failure.StatusCode, failure.ProviderCode,
+                failure.RequestId, failure.RetryAfter, failure.SanitizedResponseBody, failure.InnerException,
+                failure.IsContextOverflow, failure.IsResponseStreamInterrupted)
+            {
+                Limit = limit,
+                ShouldRetry = failure.ShouldRetry,
+                Usage = failure.Usage,
+                ReportedInputTokens = failure.ReportedInputTokens,
+                ReportedContextLimit = failure.ReportedContextLimit,
+                RefusedSettings = failure.RefusedSettings
+            };
+        }
+    }
+
     protected override LlmAccountUsageSnapshot? ObserveStreamUsage(string? type, JsonElement root) =>
         type == "codex.rate_limits" ? CodexAccountUsageParser.ParseRateLimitEvent(root, DateTimeOffset.UtcNow) : null;
 

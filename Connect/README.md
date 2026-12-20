@@ -3749,7 +3749,9 @@ failure carry no HTTP facts. Null facts do not establish whether a provider erro
 or `:` pass unchanged, and every other value becomes null. This keeps provider prose, bodies and headers out of
 these fields. No provider or model message is added. Grok classifies the rolling 24-hour usage refusal separately from
 a bare 429 throttle. That refusal names a window, not a reset instant, so its reset is unknown. Account quota and retry
-delay do not supply it. Existing completion reasons, `Error` text, warnings and retry behavior are unchanged.
+delay do not supply it. Codex takes a limit and reset from the failing response's own quota headers only when they
+identify one exhausted window; ambiguous windows have no reset. Existing completion reasons, `Error` text, warnings
+and retry behavior are unchanged.
 
 An unclassified managed-run exception emits a `LlmAgentWarningEvent` with its runtime type and
 managed stack frames, then the failure completion. The warning omits exception messages,
