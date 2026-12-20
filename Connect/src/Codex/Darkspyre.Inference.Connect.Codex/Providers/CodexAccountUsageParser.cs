@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Darkspyre.Inference.Connect.LLM.Internal;
 
 namespace Darkspyre.Inference.Connect.LLM.Providers;
 
@@ -70,6 +71,7 @@ internal static class CodexAccountUsageParser
     private static void AddLimits(JsonElement limits, string meter, List<LlmQuotaWindow> quotas,
         DateTimeOffset observedAt, string source, bool? isActive = null)
     {
+        string displayMeter = AccountUsageSanitizer.Sanitize(meter, null);
         foreach (string name in new[] { "primary_window", "secondary_window" })
         {
             var window = Object(limits, name);
@@ -81,7 +83,7 @@ internal static class CodexAccountUsageParser
             quotas.Add(new()
             {
                 Id = meter + ":" + name.Replace("_window", "", StringComparison.Ordinal),
-                DisplayName = meter + " (" + name.Replace("_window", "", StringComparison.Ordinal) + ")",
+                DisplayName = displayMeter + " (" + name.Replace("_window", "", StringComparison.Ordinal) + ")",
                 MeterId = meter,
                 IsActive = isActive,
                 UsedFraction = used,
