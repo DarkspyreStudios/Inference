@@ -33,6 +33,7 @@ internal static class CodexRateLimitHeaders
                 double? fraction = percent is null ? null : Math.Clamp((double)percent.Value / 100, 0, 1);
                 string id = meter.Replace('-', '_');
                 string? displayName = AccountUsageValues.Header(headers, "x-" + meter + "-limit-name")?.Trim();
+                if (!string.IsNullOrEmpty(displayName)) displayName = AccountUsageSanitizer.Sanitize(displayName, null);
                 quotas.Add(new()
                 {
                     Id = id + ":" + window,

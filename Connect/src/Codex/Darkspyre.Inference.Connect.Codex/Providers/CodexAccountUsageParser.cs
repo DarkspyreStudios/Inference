@@ -63,7 +63,7 @@ internal static class CodexAccountUsageParser
             && (root.TryGetProperty("primary_window", out _) || root.TryGetProperty("secondary_window", out _)))
             limits = root;
         var quotas = new List<LlmQuotaWindow>();
-        AddLimits(limits, meter, quotas, retrievedAt, "codex-rate-limits-event", isActive: true);
+        AddLimits(limits, meter, quotas, retrievedAt, "codex-rate-limits-event");
         return quotas.Count == 0 ? null : new() { RetrievedAt = retrievedAt, Quotas = quotas };
     }
 
