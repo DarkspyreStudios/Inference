@@ -170,6 +170,38 @@ public sealed class GrokTests
         Assert.Empty(new GrokResponsesLlmClient(new HttpClient(handler), TimeProvider.System).GetCapabilities(connection).ServiceTiers);
     }
 
+    /// <summary>A Grok turn reports its observed rolling daily usage refusal without inventing a reset instant.</summary>
+    [Fact]
+    public async Task DailyUsageRefusalReachesTheTurnDiagnostic()
+    {
+        using var handler = new Handler(request =>
+        {
+            if (request.Method == HttpMethod.Get)
+                return Json("""{"data":[{"id":"grok-4.7","context_window":256000}]}""");
+            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent("""{"error":"You've used all the included free usage for model grok-4.7 for now. Usage resets over a rolling 24-hour window — tokens (actual/limit): 679376/600000."}""")
+            };
+            response.Headers.TryAddWithoutValidation("x-should-retry", "false");
+            return response;
+        });
+        LlmConnection connection = Connection();
+        var client = new GrokResponsesLlmClient(new HttpClient(handler), TimeProvider.System);
+        var source = new Source(connection);
+        using var providers = new LlmProviderService(source, [client], []);
+        var managed = new ManagedLlmAgentClient<GrokResponsesLlmClient>(client, providers, new());
+        using var agents = new LlmAgentProviderService(source, [managed], providers);
+        await using ILlmAgentSession session = await agents.StartSessionAsync("grok", new() { ModelId = "grok-4.7" });
+
+        LlmAgentTurnCompletedEvent completion = Assert.Single((await Run(session)).OfType<LlmAgentTurnCompletedEvent>());
+
+        Assert.Equal(LlmAgentCompletionReason.ProviderFailure, completion.Reason);
+        LlmAgentFailureDiagnostic failure = Assert.IsType<LlmAgentFailureDiagnostic>(completion.Failure);
+        Assert.Equal(429, failure.HttpStatus);
+        Assert.Equal(LlmLimitKind.DailyUsage, failure.Limit?.Kind);
+        Assert.Null(failure.Limit?.ResetsAt);
+    }
+
     /// <summary>The transient ladder, send cap, server hint and explicit no-retry header match the CLI.</summary>
     [Fact]
     public async Task TransientFailuresFollowTheCliSchedule()

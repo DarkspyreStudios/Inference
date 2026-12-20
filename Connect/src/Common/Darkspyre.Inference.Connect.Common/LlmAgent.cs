@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Darkspyre.Common.Telemetry;
+using Darkspyre.Inference.Common;
 using Darkspyre.Inference.Common.LLM;
 
 namespace Darkspyre.Inference.Connect.LLM;
@@ -571,7 +572,29 @@ public enum LlmAgentFailureKind
     Other
 }
 
-/// <summary>Identifying facts about a failed managed turn, safe to log and display.</summary>
+/// <summary>The kind of provider limit reported for a refused request.</summary>
+public enum LlmLimitKind
+{
+    /// <summary>A request-rate throttle.</summary>
+    Rate,
+    /// <summary>Usage exhaustion with an unspecified period.</summary>
+    Usage,
+    /// <summary>Daily usage exhaustion.</summary>
+    DailyUsage,
+    /// <summary>Weekly usage exhaustion.</summary>
+    WeeklyUsage,
+    /// <summary>A spending limit.</summary>
+    Spending,
+    /// <summary>Exhausted credits.</summary>
+    Credits
+}
+
+/// <summary>A provider-reported limit and its reset instant, when known.</summary>
+/// <param name="Kind">The reported limit kind.</param>
+/// <param name="ResetsAt">The reported reset instant in UTC, or null when unknown.</param>
+public sealed record LlmLimitFact(LlmLimitKind Kind, DateTimeOffset? ResetsAt);
+
+/// <summary>Identifying facts about a failed turn, safe to log and display.</summary>
 /// <param name="Kind">Why the turn failed.</param>
 /// <param name="HttpStatus">The HTTP status the provider answered with, when the failure came from an HTTP answer.</param>
 /// <param name="ProviderCode">The provider's error code, such as <c>rate_limit_error</c>, when it reported one.</param>
@@ -579,7 +602,17 @@ public enum LlmAgentFailureKind
 /// <gotcha>The status, code and id may all be unavailable even when a provider reported a failed response.
 /// Null facts do not establish whether a provider error answer was received.</gotcha>
 public sealed record LlmAgentFailureDiagnostic(LlmAgentFailureKind Kind, int? HttpStatus, string? ProviderCode,
-    string? RequestId);
+    string? RequestId)
+{
+    /// <summary>The provider-reported limit, when known.</summary>
+    public LlmLimitFact? Limit { get; init; }
+
+    /// <summary>The typed inference failure, when known.</summary>
+    public InferenceFailureCode? InferenceCode { get; init; }
+
+    /// <summary>Classifies an exception without exposing its message or provider response body.</summary>
+    public static LlmAgentFailureDiagnostic FromException(Exception error) => Internal.ManagedFailure.OfUnclassified(error, null);
+}
 
 /// <summary>A turn ended.</summary>
 /// <param name="ThreadId">The conversation the event belongs to.</param>
@@ -603,7 +636,7 @@ public sealed record LlmAgentTurnCompletedEvent(
     /// </summary>
     public bool IsContextOverflow { get; init; }
 
-    /// <summary>The failure's identifying facts; null unless a managed turn ended with Reason ProviderFailure.</summary>
+    /// <summary>The failure's identifying facts, when the failed turn reports them.</summary>
     public LlmAgentFailureDiagnostic? Failure { get; init; }
 
     /// <summary>The final answer's check against the turn's OutputSchema; null when the turn requested none.</summary>

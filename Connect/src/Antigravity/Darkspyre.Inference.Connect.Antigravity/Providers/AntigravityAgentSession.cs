@@ -331,7 +331,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                 }
                 settled = true;
                 cancellationToken.ThrowIfCancellationRequested();
-                yield return new LlmAgentTurnCompletedEvent(ThreadId, turnId, LlmAgentCompletionReason.ProviderFailure, writeFailure);
+                yield return new LlmAgentTurnCompletedEvent(ThreadId, turnId, LlmAgentCompletionReason.ProviderFailure, writeFailure)
+                { Failure = new LlmAgentFailureDiagnostic(LlmAgentFailureKind.Other, null, null, null) };
                 yield break;
             }
 
@@ -1155,7 +1156,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                         LlmStructuredOutputEnforcement.ProviderJsonSchema).IsValid)
                 {
                     events.Add(new LlmAgentTurnCompletedEvent(ThreadId, turnId, LlmAgentCompletionReason.ProviderFailure,
-                        "Antigravity CLI returned no valid structured output for the requested schema."));
+                        "Antigravity CLI returned no valid structured output for the requested schema.")
+                    { Failure = new LlmAgentFailureDiagnostic(LlmAgentFailureKind.Other, null, null, null) });
                     return events;
                 }
                 events.Add(new LlmAgentStructuredOutputSnapshotEvent(ThreadId, turnId, itemId, result.StructuredOutput!.Value));
@@ -1165,7 +1167,11 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             {
                 events.Add(new LlmAgentMessageCompletedEvent(ThreadId, turnId, itemId, result.Response));
             }
-            events.Add(new LlmAgentTurnCompletedEvent(ThreadId, turnId, reason, error));
+            events.Add(new LlmAgentTurnCompletedEvent(ThreadId, turnId, reason, error)
+            {
+                Failure = reason == LlmAgentCompletionReason.ProviderFailure
+                    ? new LlmAgentFailureDiagnostic(LlmAgentFailureKind.ProviderError, null, null, null) : null
+            });
             return events;
         }
 
@@ -1176,7 +1182,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             {
                 FaultReason = reason;
             }
-            return [new LlmAgentTurnCompletedEvent(ThreadId, turnId, LlmAgentCompletionReason.ProviderFailure, reason)];
+            return [new LlmAgentTurnCompletedEvent(ThreadId, turnId, LlmAgentCompletionReason.ProviderFailure, reason)
+            { Failure = new LlmAgentFailureDiagnostic(LlmAgentFailureKind.ProviderError, null, null, null) }];
         }
     }
 }

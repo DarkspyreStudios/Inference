@@ -1805,6 +1805,8 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             Emit(new LlmAgentTurnCompletedEvent(ThreadId, target.Id, reason, error)
             {
                 IsContextOverflow = isError && ClaudeOverflow.IsContextOverflow(error),
+                Failure = reason == LlmAgentCompletionReason.ProviderFailure
+                    ? new LlmAgentFailureDiagnostic(LlmAgentFailureKind.ProviderError, null, null, null) : null,
                 StructuredOutput = (target as HostTurn)?.OutputSchema is { } schema
                     ? ClientTools.AnswerCheck(schema, text, reason, LlmStructuredOutputEnforcement.LocalValidationOnly) : null
             });

@@ -45,8 +45,10 @@ internal static class XaiErrorClassifier
             || response.StatusCode == HttpStatusCode.Forbidden && body.Contains("run out of credits", StringComparison.OrdinalIgnoreCase);
         string entitlementMessage = Regex.Replace(safeMessage ?? sanitizedBody, @"\[WKE=[^\]]*\]", string.Empty,
             RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)).Trim().TrimEnd('.').TrimEnd();
+        LlmLimitFact? limit = ReadLimit(response.StatusCode, code, message, body);
         throw Classify(response.StatusCode, code, message, safe, requestId: requestId, retryAfter: retryAfter,
-            diagnosticCode: safeCode, shouldRetry: shouldRetry, outOfCredits: outOfCredits, entitlementMessage: entitlementMessage);
+            diagnosticCode: safeCode, shouldRetry: shouldRetry, outOfCredits: outOfCredits, entitlementMessage: entitlementMessage,
+            limit: limit);
     }
 
     internal static Exception HttpSendFailure(Exception original, LlmCredential? credential, string[] secrets)
@@ -63,7 +65,8 @@ internal static class XaiErrorClassifier
             LlmProviderException provider => new LlmProviderException(Safe(provider.Message), LlmTransport.XaiResponses,
                 provider.StatusCode, provider.ProviderCode is { } code ? Safe(code) : null,
                 provider.RequestId is { } id ? Safe(id) : null, provider.RetryAfter,
-                provider.SanitizedResponseBody is { } body ? Safe(body) : null, evidence, provider.IsContextOverflow),
+                provider.SanitizedResponseBody is { } body ? Safe(body) : null, evidence, provider.IsContextOverflow)
+                { Limit = provider.Limit },
             _ => new LlmProviderException(Safe(original.Message), LlmTransport.XaiResponses,
                 (original as HttpRequestException)?.StatusCode, innerException: evidence)
         };
@@ -76,7 +79,7 @@ internal static class XaiErrorClassifier
 
     private static Exception Classify(HttpStatusCode status, string? code, string? message, string safe,
         Exception? evidence = null, string? requestId = null, TimeSpan? retryAfter = null, string? diagnosticCode = null,
-        bool? shouldRetry = null, bool outOfCredits = false, string? entitlementMessage = null)
+        bool? shouldRetry = null, bool outOfCredits = false, string? entitlementMessage = null, LlmLimitFact? limit = null)
     {
         bool requiresSignIn = status == HttpStatusCode.Unauthorized
             || (status == HttpStatusCode.Forbidden
@@ -87,29 +90,46 @@ internal static class XaiErrorClassifier
         {
             return new InferenceException(InferenceFailureCode.AuthenticationRequired,
                 "Grok authorization is no longer valid; sign in again.",
-                Failure(status, "xai_authentication_required", safe, evidence, requestId, retryAfter, shouldRetry: shouldRetry));
+                Failure(status, "xai_authentication_required", safe, evidence, requestId, retryAfter, shouldRetry: shouldRetry, limit: limit));
         }
 
         if (outOfCredits)
         {
-            return EntitlementFailure(status, entitlementMessage!, evidence, requestId, retryAfter, shouldRetry);
+            return EntitlementFailure(status, entitlementMessage!, evidence, requestId, retryAfter, shouldRetry, limit);
         }
 
-        return Failure(status, diagnosticCode, safe, evidence, requestId, retryAfter, LlmContextOverflow.Responses(code), shouldRetry);
+        return Failure(status, diagnosticCode, safe, evidence, requestId, retryAfter, LlmContextOverflow.Responses(code), shouldRetry, limit);
     }
 
     private static InferenceException EntitlementFailure(HttpStatusCode status, string safe, Exception? evidence = null,
-        string? requestId = null, TimeSpan? retryAfter = null, bool? shouldRetry = null) =>
+        string? requestId = null, TimeSpan? retryAfter = null, bool? shouldRetry = null, LlmLimitFact? limit = null) =>
         new(InferenceFailureCode.AccessDenied,
             $"Grok requires an eligible subscription or available credits: {safe}",
-            Failure(status, "xai_entitlement_required", safe, evidence, requestId, retryAfter, shouldRetry: shouldRetry));
+            Failure(status, "xai_entitlement_required", safe, evidence, requestId, retryAfter, shouldRetry: shouldRetry, limit: limit));
 
     private static LlmProviderException Failure(HttpStatusCode status, string? code, string safe, Exception? evidence = null,
-        string? requestId = null, TimeSpan? retryAfter = null, bool isContextOverflow = false, bool? shouldRetry = null) =>
+        string? requestId = null, TimeSpan? retryAfter = null, bool isContextOverflow = false, bool? shouldRetry = null,
+        LlmLimitFact? limit = null) =>
         new($"Grok request failed ({(int)status}): {safe}", LlmTransport.XaiResponses,
             status, code, requestId, retryAfter, sanitizedResponseBody: safe, innerException: evidence,
             isContextOverflow: isContextOverflow)
-        { ShouldRetry = shouldRetry };
+        { ShouldRetry = shouldRetry, Limit = limit };
+
+    private static LlmLimitFact? ReadLimit(HttpStatusCode status, string? code, string? message, string body)
+    {
+        string evidence = $"{code} {message}";
+        bool Has(string value) => evidence.Contains(value, StringComparison.OrdinalIgnoreCase);
+        LlmLimitKind? kind = status == HttpStatusCode.TooManyRequests && Has("used all")
+                && Has("usage") && Has("rolling 24-hour window") ? LlmLimitKind.DailyUsage
+            : status == HttpStatusCode.TooManyRequests && body.Contains("spending-limit", StringComparison.Ordinal)
+                ? LlmLimitKind.Spending
+            : status == HttpStatusCode.TooManyRequests && body.Contains("subscription:free-usage-exhausted", StringComparison.Ordinal)
+                ? LlmLimitKind.Usage
+            : status == HttpStatusCode.Forbidden && body.Contains("run out of credits", StringComparison.OrdinalIgnoreCase)
+                ? LlmLimitKind.Credits
+            : status == HttpStatusCode.TooManyRequests ? LlmLimitKind.Rate : null;
+        return kind is { } reported ? new LlmLimitFact(reported, null) : null;
+    }
 
     private static (string? Code, string? Message, bool FromJson) ReadError(string body)
     {

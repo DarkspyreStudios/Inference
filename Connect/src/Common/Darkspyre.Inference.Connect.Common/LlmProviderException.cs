@@ -57,6 +57,9 @@ public sealed class LlmProviderException : Exception
     /// <gotcha>This classification does not authorize replay of requests enabling provider-hosted tools.</gotcha>
     public bool IsResponseStreamInterrupted { get; }
 
+    /// <summary>The provider-reported limit for this refusal, when known.</summary>
+    public LlmLimitFact? Limit { get; init; }
+
     /// <summary>Usage the provider reported for the failed response, when it reported any.</summary>
     public Darkspyre.Inference.Common.LLM.LlmUsage? Usage { get; init; }
 

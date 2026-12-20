@@ -325,7 +325,8 @@ internal sealed class AntigravityConversation : ILlmAgentSession
                 turn.Write(new LlmAgentUsageEvent(ThreadId, turn.Id, Guid.NewGuid().ToString("N"), failedUsage, turn.Usage.Totals(null)));
             }
             turn.Write(new LlmAgentActivityEvent(ThreadId, turn.Id, itemId, string.Empty));
-            turn.Write(new LlmAgentTurnCompletedEvent(ThreadId, turn.Id, LlmAgentCompletionReason.ProviderFailure, error.Message));
+            turn.Write(new LlmAgentTurnCompletedEvent(ThreadId, turn.Id, LlmAgentCompletionReason.ProviderFailure, error.Message)
+            { Failure = LlmAgentFailureDiagnostic.FromException(error) });
             return false;
         }
         if (result.Changed)

@@ -3740,18 +3740,16 @@ the explanation with a generic context-window message. Their observed status and
 xAI input overflow raises this failure instead of returning an incomplete completion; output-token
 truncation remains an incomplete completion.
 
-A managed `LlmAgentTurnCompletedEvent` whose reason is `ProviderFailure` carries optional `Failure` facts through
-`LlmAgentFailureDiagnostic`: a fixed `Kind`, nullable numeric `HttpStatus`, `ProviderCode` and `RequestId`. The kinds are
-`ProviderError`, `StreamInterrupted`, `StreamEndedWithoutAnswer`, `ToolRequestWithoutCalls`, `CompactionFailed` and `Other`.
-Provider facts come from the existing exception, including its recognized not-attempted resource wrapper; a compaction
-wrapper retains any inner provider facts. A failed response with no provider exception and a local failure carry no
-HTTP facts. These facts can be unavailable even when a provider reported a failed response. Null facts do not establish
-whether a provider error answer was received. `ManagedFailure.Label` is the one boundary for codes and request ids:
-1 to 128 ASCII letters, digits, `_`,
-`-`, `.` or `:` pass unchanged, and every other value becomes null. This keeps provider prose, bodies and headers out of
-these fields. Schema failure names have their own schema-owned policy above. No provider or model message is added.
-The existing completion reason, `Error` text, warning and retry behavior are unchanged. Other completion reasons and
-non-managed sessions leave `Failure` null.
+A failed `LlmAgentTurnCompletedEvent` carries optional `Failure` facts through `LlmAgentFailureDiagnostic`: a fixed
+`Kind`, nullable numeric `HttpStatus`, `ProviderCode`, `RequestId`, typed `InferenceCode`, and a provider-reported
+`Limit` with its kind and optional UTC reset. `FromException` exposes the same classification for a thrown failure.
+Provider facts survive resource and compaction wrappers. A failed response with no provider exception and a local
+failure carry no HTTP facts. Null facts do not establish whether a provider error answer was received.
+`ManagedFailure.Label` is the one boundary for codes and request ids: 1 to 128 ASCII letters, digits, `_`, `-`, `.`
+or `:` pass unchanged, and every other value becomes null. This keeps provider prose, bodies and headers out of
+these fields. No provider or model message is added. Grok classifies the rolling 24-hour usage refusal separately from
+a bare 429 throttle. That refusal names a window, not a reset instant, so its reset is unknown. Account quota and retry
+delay do not supply it. Existing completion reasons, `Error` text, warnings and retry behavior are unchanged.
 
 An unclassified managed-run exception emits a `LlmAgentWarningEvent` with its runtime type and
 managed stack frames, then the failure completion. The warning omits exception messages,
