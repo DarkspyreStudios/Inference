@@ -88,10 +88,6 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     // Azure OpenAI uses this; Azure OpenAI is out of the build (Connect/src/LLM/Darkspyre.Inference.Connect.LLM.Azure,
     // outside the solution). It moves into that provider's own library when the provider returns to the build.
     private readonly AzureEditorDraft? _azure;
-    private readonly List<ContextLengthRow> _contextRows = [];
-
-    /// <summary>One Context lengths row of an OpenAI API connection; a complete row sets the model's context length.</summary>
-    private sealed record ContextLengthRow(string Id, string? ModelId, long? Length);
 
     internal LlmSettings(LlmProviderDefinition definition, LlmTransport transport, SetupConfigurationIdentity identity,
         LlmConnection? existing, string? modelId, ILlmSetupEnvironment? environment, InferenceTask task)
@@ -129,10 +125,6 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         _baseline = opened;
         _cacheBucket = opened.Vertex?.CacheStaging?.Bucket ?? string.Empty;
         _cachePrefix = opened.Vertex?.CacheStaging?.ObjectPrefix ?? string.Empty;
-        _contextRows.AddRange(opened.ModelCapabilityOverrides
-            .Where(pair => pair.Value.MaxContextTokens is not null)
-            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-            .Select(pair => new ContextLengthRow(Guid.NewGuid().ToString("N"), pair.Key, pair.Value.MaxContextTokens)));
         Status = new()
         {
             Configured = SetupObservation.Known(existing is not null),
@@ -143,6 +135,9 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
 
     /// <summary>The task this setup operation tests; it is not persisted on the connection.</summary>
     public InferenceTask SetupTask { get; }
+
+    /// <summary>Host-supplied model ids that keep a table row when the listing omits them; they are not saved.</summary>
+    public Func<IReadOnlyList<string>> KeptModelIds { get; set; } = static () => [];
 
     internal LlmTransport Transport => _draft.Transport;
 
@@ -182,6 +177,12 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
 
     /// <summary>The display names of the models the provider last listed for the model field, by model id.</summary>
     internal IReadOnlyDictionary<string, string> ModelNames { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <summary>The models the provider listed for the models table, in the order the list returned them.</summary>
+    internal IReadOnlyList<LlmModel> Models { get; private set; } = [];
+
+    /// <summary>The state of the model-list read the models table shows.</summary>
+    internal SetupModelListing ModelListing { get; private set; } = new(SetupModelListingState.NotLoaded, null);
 
     /// <summary>True when the settings offer an action that signs in.</summary>
     internal bool HasSignInAction => _definition.SignIn is not null;
@@ -235,6 +236,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     /// <summary>A required sign-in must complete or keep the saved credential. A connection that runs only on its own
     /// sign-in's token (<see cref="RequiresSignInToken"/>) needs that token; its command-line tool's own login does not count.</summary>
     protected override bool IsSignInSatisfied => _definition.SignIn is not { IsRequired: true }
+        || _original is not null && _credentialChange == SetupSecretEditKind.Clear && _draft.Credential is null
         || (RequiresSignInToken ? HasSignInToken : Status.Authenticated.Value == true
             || _credentialChange == SetupSecretEditKind.Keep && !string.IsNullOrEmpty(LlmCredential.Parse(_original?.Credential)?.Serialize()));
 
@@ -260,11 +262,56 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     /// <inheritdoc />
     protected override IReadOnlyList<SetupStep> CreateSteps()
     {
-        var fields = new List<SetupField>();
+        List<SetupField> fields = [.. AccessFields()];
+        SetupExecutableField? executable = fields.OfType<SetupExecutableField>().SingleOrDefault();
+        if (executable is not null) fields.Remove(executable);
+        if (_definition.ServiceTiers is not null) fields.Add(ServiceTiersField());
+        fields.AddRange(EmbeddingFields());
+        SetupStep connectionStep = _definition.SetupSteps.Count > 0 ? _definition.SetupSteps[0] : new("connection", "Connection", "Configure the provider.", []);
+        SetupStep modelStep = _definition.SetupSteps.Count > 1 ? _definition.SetupSteps[1] : new("model", "Model", "Select a model.", []);
+        var connectionSections = new List<SetupSection>();
+        if (UsesChatCompletions || UsesAzure)
+        {
+            connectionSections.Add(new("connection", "Connection", fields.AsReadOnly()));
+            connectionSections.Add(AdvancedCapabilities());
+        }
+        else if (fields.Count > 0) connectionSections.Add(new("connection", "Connection", fields.AsReadOnly()));
+        if (executable is not null) connectionSections.Add(new("more-options", "More options", [executable], IsAdvanced: true));
+        return
+        [
+            connectionStep with
+            {
+                Sections = connectionSections.AsReadOnly(),
+                ActionIds = _definition.SignIn is { } signIn ? [signIn.ActionId, "sign-out", "check"] : ["check"]
+            },
+            modelStep with { ActionIds = ["test"], Sections = [new("model", "Model", [ModelField()])] }
+        ];
+    }
+
+    /// <inheritdoc />
+    protected override SetupForm? CreateEditForm()
+    {
+        List<SetupFormGroup> groups = [new(new("access", "Access", AccessFields()), true)];
+        groups.Add(new(new("behaviour", "Behaviour", _definition.ServiceTiers is not null ? [ServiceTiersField()] : [])));
+        if (EmbeddingFields() is { Count: > 0 } embedding) groups.Add(new(new("embedding", "Embedding", embedding)));
+        if (UsesChatCompletions || UsesAzure) groups.Add(new(AdvancedCapabilities()));
+        return new(
+        [
+            new("connection", "Connection", null, groups.AsReadOnly(),
+                _definition.SignIn is { } signIn ? [signIn.ActionId, "sign-out", "check"] : ["check"]),
+            new("models", "Models", null, [new(new("models", string.Empty, [ModelsTable()]))], ["test"])
+        ]);
+    }
+
+    /// <summary>Every connection-wide access field, except service tiers, the embedding switches and the models table.</summary>
+    private List<SetupField> AccessFields()
+    {
+        List<SetupField> fields = [];
         SetupExecutableField? executable = UsesExecutable || UsesApple
             ? new(new("executable", UsesApple ? "Apple helper executable or absolute path" : "CLI executable or absolute path") { IsRequired = !UsesExecutable },
                 new(_draft.Endpoint), new(_definition.DefaultEndpoint), value => Edit(() => _draft = _draft with { Endpoint = value.Value }))
             : null;
+        if (executable is not null) fields.Add(executable);
         if (UsesEngine)
         {
             fields.Add(new SetupChoiceField(new("engine", "Engine")
@@ -308,20 +355,6 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
                     };
                     _draft = _draft with { Credential = (Credential with { ApiKey = key }).Serialize() };
                 })));
-        }
-        if (_definition.ServiceTiers is not null) fields.Add(ServiceTiersField());
-        if (_definition.OffersContextLengths) fields.Add(ContextLengthsField());
-        if (_definition.OffersEmbeddingOptions)
-        {
-            LlmEmbeddingConfiguration embedding = _draft.Embedding ?? new();
-            fields.Add(new SetupBooleanField(new("embedding-input-type", "Embedding input type")
-            {
-                HelpText = "Sends whether each embedding is a query or a document, and each document's title, for an endpoint that formats them for its model."
-            }, embedding.SendsInputType, false, value => Edit(() => SetEmbedding(embedding with { SendsInputType = value }))));
-            fields.Add(new SetupBooleanField(new("embedding-images", "Embedding images")
-            {
-                HelpText = "Sends images to embed. Off refuses images before any request."
-            }, embedding.AcceptsImages, false, value => Edit(() => SetEmbedding(embedding with { AcceptsImages = value }))));
         }
         // Google Vertex AI uses this; Google Vertex AI is out of the build (Connect/src/LLM/Darkspyre.Inference.Connect.LLM.Vertex,
         // outside the solution). It moves into that provider's own library when the provider returns to the build.
@@ -390,37 +423,39 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
                 string.Empty, value => Edit(() => SetAws((Credential.Aws ?? new()) with { Region = value })), true,
                 SetupSideEffect.LocalVerification, SetupChoiceCapabilities.Searchable));
         }
-        SetupStep connectionStep = _definition.SetupSteps.Count > 0 ? _definition.SetupSteps[0] : new("connection", "Connection", "Configure the provider.", []);
-        SetupStep modelStep = _definition.SetupSteps.Count > 1 ? _definition.SetupSteps[1] : new("model", "Model", "Select a model.", []);
         if (UsesAzure)
         {
             fields.Add(new SetupTextField(new("azure-model-profile", "Underlying model profile"),
                 _azure!.Profile, string.Empty,
                 value => Edit(() => _azure.Profile = value)));
         }
-        var connectionSections = new List<SetupSection>();
-        if (UsesChatCompletions || UsesAzure)
-        {
-            connectionSections.Add(new("connection", "Connection", fields.AsReadOnly()));
-            connectionSections.Add(AdvancedCapabilities());
-        }
-        else if (fields.Count > 0) connectionSections.Add(new("connection", "Connection", fields.AsReadOnly()));
-        if (executable is not null) connectionSections.Add(new("more-options", "More options", [executable], IsAdvanced: true));
+        return fields;
+    }
+
+    /// <summary>The embedding switch fields, when the provider offers them.</summary>
+    private IReadOnlyList<SetupField> EmbeddingFields()
+    {
+        if (!_definition.OffersEmbeddingOptions) return [];
+        LlmEmbeddingConfiguration embedding = _draft.Embedding ?? new();
         return
         [
-            connectionStep with
+            new SetupBooleanField(new("embedding-input-type", "Embedding input type")
             {
-                Sections = connectionSections.AsReadOnly(),
-                ActionIds = _definition.SignIn is { } signIn ? [signIn.ActionId, "check"] : ["check"]
-            },
-            modelStep with { ActionIds = ["test"], Sections = [new("model", "Model",
-            [new SetupChoiceField(new("model", UsesAzure ? "Deployment" : "Model") { IsRequired = true,
-                HelpText = UsesAzure ? "Enter the exact Azure deployment name, not its underlying public model ID." : "Discover available models where supported, or enter an exact model ID." }, _model,
-                _definition.DefaultModelId, value => Edit(() => SetModel(value)), true,
-                UsesApple ? SetupSideEffect.LocalVerification | SetupSideEffect.ExternalCli : UsesEngine || UsesAzure ? SetupSideEffect.None : SetupSideEffect.Network | (ChecksExternalTool ? SetupSideEffect.ExternalCli : SetupSideEffect.None),
-                SetupChoiceCapabilities.Searchable)])] }
+                HelpText = "Sends whether each embedding is a query or a document, and each document's title, for an endpoint that formats them for its model."
+            }, embedding.SendsInputType, false, value => Edit(() => SetEmbedding(embedding with { SendsInputType = value }))),
+            new SetupBooleanField(new("embedding-images", "Embedding images")
+            {
+                HelpText = "Sends images to embed. Off refuses images before any request."
+            }, embedding.AcceptsImages, false, value => Edit(() => SetEmbedding(embedding with { AcceptsImages = value })))
         ];
     }
+
+    /// <summary>The model choice field.</summary>
+    private SetupChoiceField ModelField() => new(new("model", UsesAzure ? "Deployment" : "Model") { IsRequired = true,
+        HelpText = UsesAzure ? "Enter the exact Azure deployment name, not its underlying public model ID." : "Discover available models where supported, or enter an exact model ID." }, _model,
+        _definition.DefaultModelId, value => Edit(() => SetModel(value)), true,
+        UsesApple ? SetupSideEffect.LocalVerification | SetupSideEffect.ExternalCli : UsesEngine || UsesAzure ? SetupSideEffect.None : SetupSideEffect.Network | (ChecksExternalTool ? SetupSideEffect.ExternalCli : SetupSideEffect.None),
+        SetupChoiceCapabilities.Searchable);
 
     /// <summary>The Service tiers checkbox. A value equal to the endpoint's default stores null, so the default follows a
     /// later endpoint change (B13).</summary>
@@ -439,69 +474,359 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             }));
     }
 
-    /// <summary>The Context lengths rows. Each edit rewrites the model overrides from the complete rows (B6).</summary>
-    private SetupRepeatableGroupField ContextLengthsField() => new(new("context-lengths", "Context lengths")
-    {
-        HelpText = "A length set here is the model's limit on this connection. A model left out uses the listed, published or learned limit."
-    },
-        _contextRows.Select(row => new SetupFieldRow(row.Id,
-        [
-            new SetupChoiceField(new("context-model-" + row.Id, "Model"), row.ModelId ?? string.Empty, string.Empty,
-                value => Edit(() => SetContextRow(row.Id, current => current with
-                { ModelId = string.IsNullOrWhiteSpace(value) ? null : value.Trim() })),
-                true, SetupSideEffect.Network, SetupChoiceCapabilities.Searchable),
-            new SetupIntegerField(new("context-length-" + row.Id, "Context length (tokens)"), row.Length, null,
-                value =>
-                {
-                    if (value is < 1)
-                        return new(SetupEditState.Invalid, [new("context-length-invalid", "Enter a whole number of tokens of at least 1.", "context-length-" + row.Id)]);
-                    return Edit(() => SetContextRow(row.Id, current => current with { Length = value }));
-                }, 1)
-        ])).ToArray(),
-        () => Edit(() => _contextRows.Add(new(Guid.NewGuid().ToString("N"), null, null))),
-        rowId => Edit(() =>
-        {
-            if (_contextRows.RemoveAll(row => row.Id == rowId) > 0) WriteContextLengths();
-        }));
+    /// <summary>One support switch a model's row offers: its name and its member of the model's overrides.</summary>
+    private sealed record ModelSwitch(string Name, Func<LlmCapabilityOverrides, InferenceSupport?> Get,
+        Func<LlmCapabilityOverrides, InferenceSupport?, LlmCapabilityOverrides> Set);
 
-    private void SetContextRow(string rowId, Func<ContextLengthRow, ContextLengthRow> change)
+    private static readonly ModelSwitch[] ModelSwitches =
+    [
+        new("supports-streaming", o => o.SupportsStreaming, (o, v) => o with { SupportsStreaming = v }),
+        new("supports-streaming-usage", o => o.SupportsStreamingUsage, (o, v) => o with { SupportsStreamingUsage = v }),
+        new("supports-usage-deltas", o => o.SupportsUsageDeltas, (o, v) => o with { SupportsUsageDeltas = v }),
+        new("supports-reasoning-text", o => o.SupportsReasoningText, (o, v) => o with { SupportsReasoningText = v }),
+        new("supports-model-listing", o => o.SupportsModelListing, (o, v) => o with { SupportsModelListing = v }),
+        new("supports-account-usage", o => o.SupportsAccountUsage, (o, v) => o with { SupportsAccountUsage = v }),
+        new("supports-json-schema", o => o.SupportsJsonSchema, (o, v) => o with { SupportsJsonSchema = v }),
+        new("supports-json-object", o => o.SupportsJsonObject, (o, v) => o with { SupportsJsonObject = v }),
+        new("supports-temperature", o => o.SupportsTemperature, (o, v) => o with { SupportsTemperature = v }),
+        new("supports-top-p", o => o.SupportsTopP, (o, v) => o with { SupportsTopP = v }),
+        new("supports-top-k", o => o.SupportsTopK, (o, v) => o with { SupportsTopK = v }),
+        new("supports-seed", o => o.SupportsSeed, (o, v) => o with { SupportsSeed = v }),
+        new("supports-presence-penalty", o => o.SupportsPresencePenalty, (o, v) => o with { SupportsPresencePenalty = v }),
+        new("supports-frequency-penalty", o => o.SupportsFrequencyPenalty, (o, v) => o with { SupportsFrequencyPenalty = v }),
+        new("supports-tool-use", o => o.SupportsToolUse, (o, v) => o with { SupportsToolUse = v }),
+        new("supports-agent-sessions", o => o.SupportsAgentSessions, (o, v) => o with { SupportsAgentSessions = v }),
+        new("supports-agent-tool-use", o => o.SupportsAgentToolUse, (o, v) => o with { SupportsAgentToolUse = v }),
+        new("supports-agent-turn-instructions", o => o.SupportsAgentTurnInstructions, (o, v) => o with { SupportsAgentTurnInstructions = v }),
+        new("supports-prompt-images", o => o.SupportsPromptImages, (o, v) => o with { SupportsPromptImages = v }),
+        new("supports-prompt-documents", o => o.SupportsPromptDocuments, (o, v) => o with { SupportsPromptDocuments = v }),
+        new("supports-tool-result-images", o => o.SupportsToolResultImages, (o, v) => o with { SupportsToolResultImages = v }),
+        new("supports-tool-result-documents", o => o.SupportsToolResultDocuments, (o, v) => o with { SupportsToolResultDocuments = v }),
+        new("supports-service-tiers", o => o.SupportsServiceTiers, (o, v) => o with { SupportsServiceTiers = v })
+    ];
+
+    private static readonly Dictionary<string, LlmReasoningLevel> ReasoningLevelNames =
+        Enum.GetValues<LlmReasoningLevel>().ToDictionary(ReasoningLevelName, StringComparer.Ordinal);
+
+    /// <summary>The largest whole number a double holds exactly; a larger count is refused.</summary>
+    private const double LargestExactInteger = 9007199254740992d;
+
+    /// <summary>The models table of the edit form: one row per listed model, then every model that has a saved value or
+    /// is the connection's model and that the list lacks.</summary>
+    private SetupModelTableField ModelsTable()
     {
-        int index = _contextRows.FindIndex(row => row.Id == rowId);
-        if (index < 0) return;
-        _contextRows[index] = change(_contextRows[index]);
-        WriteContextLengths();
+        Dictionary<string, LlmModel> listed = Models
+            .DistinctBy(model => model.Id, StringComparer.Ordinal)
+            .ToDictionary(model => model.Id, StringComparer.Ordinal);
+        HashSet<string> ids = new(listed.Keys, StringComparer.Ordinal);
+        ids.UnionWith(_draft.ModelCapabilityOverrides.Keys);
+        if (!string.IsNullOrWhiteSpace(_model)) ids.Add(_model);
+        ids.UnionWith(this.KeptModelIds());
+        List<SetupModelRow> rows = [.. ids.Select(id => listed.TryGetValue(id, out LlmModel? model) ? ModelRow(model) : UnlistedRow(id))];
+        bool showsContextLimit = _definition.OffersContextLengths;
+        bool showsThinkingCap = _definition.OffersThinkingCaps && !_definition.ServiceTiers!.IsDefaultOn(_draft.Endpoint);
+        Func<string, SetupEditResult> setDefault = value => Edit(() => SetModel(value));
+        Func<string, SetupModelValue, double?, SetupEditResult> setValue = (modelId, name, value) =>
+            value is { } number && RefuseModelValue(name, number) is { } refusal
+                ? RefuseModelEdit("model-value-invalid", refusal)
+                : Edit(() => SetModelOverride(modelId, current => WithModelValue(current, name, value)));
+        Func<string, string, SetupSupport, SetupEditResult> setSwitch = (modelId, switchName, support) =>
+            UsesEngine ? RefuseModelEdit("self-host-capabilities", "A SelfHost engine owns its capabilities.")
+            : ModelSwitches.FirstOrDefault(item => item.Name == switchName) is { } modelSwitch
+                ? Edit(() => SetModelOverride(modelId, current => modelSwitch.Set(current, support switch
+                {
+                    SetupSupport.Supported => InferenceSupport.Supported,
+                    SetupSupport.Unsupported => InferenceSupport.Unsupported,
+                    _ => null
+                })))
+                : RefuseModelEdit("model-switch-unknown", $"Unknown support switch {switchName}.");
+        return new(new("models", "Models"), ModelListing,
+            [.. rows.OrderBy(row => row.DisplayName, StringComparer.Ordinal)],
+            showsContextLimit, showsThinkingCap, setDefault, setValue, setSwitch, SetModelReasoningLevels,
+            edits => ApplyModelEdits(edits, showsContextLimit, showsThinkingCap, setDefault, setValue, setSwitch));
     }
 
-    /// <summary>
-    /// Rewrites the model overrides from the complete rows: a row's model gets its length; a model whose row is gone or
-    /// incomplete loses its length, and an entry left with no value is removed (L11: the user removed that row).
-    /// </summary>
-    private void WriteContextLengths()
+    private static readonly Dictionary<string, SetupModelValue> ModelValueCells = new(StringComparer.Ordinal)
+    {
+        ["context-length"] = SetupModelValue.ContextLength,
+        ["thinking-cap"] = SetupModelValue.ThinkingCap,
+        ["temperature"] = SetupModelValue.Temperature,
+        ["top-p"] = SetupModelValue.TopP,
+        ["top-k"] = SetupModelValue.TopK,
+        ["presence-penalty"] = SetupModelValue.PresencePenalty,
+        ["frequency-penalty"] = SetupModelValue.FrequencyPenalty,
+        ["max-output-tokens"] = SetupModelValue.MaxOutputTokens
+    };
+
+    /// <summary>Applies a batch of cell edits all or nothing. The draft record, the selected model and every other field an
+    /// edit changes (the setup status and the sign-in state) are kept first and put back at the first edit that is refused or
+    /// throws, so an earlier unsaved edit stays and no model is dropped. Each edit
+    /// goes through the same per-cell setter a row's control calls, so the checks live only there.</summary>
+    private SetupEditResult ApplyModelEdits(IReadOnlyList<SetupModelEdit> edits, bool showsContextLimit, bool showsThinkingCap,
+        Func<string, SetupEditResult> setDefault, Func<string, SetupModelValue, double?, SetupEditResult> setValue,
+        Func<string, string, SetupSupport, SetupEditResult> setSwitch)
+    {
+        // Every edit also runs OnDraftEdited, which marks Status stale and ClearAuthorization, which drops the sign-in
+        // state; a refused batch puts all of it back along with the draft.
+        LlmConnection draft = _draft;
+        string model = _model;
+        bool deploymentEdited = _azure?.DeploymentEdited ?? false;
+        SetupStatus status = Status;
+        SetupInteraction? interaction = Interaction;
+        LlmDeviceCode? deviceCode = DeviceCode;
+        LlmAuthorizationSession? browserAuthorization = BrowserAuthorization;
+        string callback = _callback;
+        string callbackFieldId = _callbackFieldId;
+        bool editingCallback = _editingCallback;
+        bool cliPrerequisite = CliPrerequisite;
+        string? applePrerequisite = ApplePrerequisite;
+        void Restore()
+        {
+            _draft = draft;
+            _model = model;
+            if (_azure is not null) _azure.DeploymentEdited = deploymentEdited;
+            Status = status;
+            Interaction = interaction;
+            DeviceCode = deviceCode;
+            BrowserAuthorization = browserAuthorization;
+            _callback = callback;
+            _callbackFieldId = callbackFieldId;
+            _editingCallback = editingCallback;
+            CliPrerequisite = cliPrerequisite;
+            ApplePrerequisite = applePrerequisite;
+        }
+
+        try
+        {
+            foreach (SetupModelEdit edit in edits)
+            {
+                SetupEditResult result = ApplyModelEdit(edit, showsContextLimit, showsThinkingCap, setDefault, setValue, setSwitch);
+                if (result.State != SetupEditState.Applied)
+                {
+                    Restore();
+                    return result;
+                }
+            }
+        }
+        catch
+        {
+            Restore();
+            throw;
+        }
+
+        return SetupEditResult.Applied;
+    }
+
+    /// <summary>Reads one edit's text as its cell's kind and calls that cell's setter. A text that is not of the cell's
+    /// kind, and a cell this table does not offer, are refused.</summary>
+    private SetupEditResult ApplyModelEdit(SetupModelEdit edit, bool showsContextLimit, bool showsThinkingCap,
+        Func<string, SetupEditResult> setDefault, Func<string, SetupModelValue, double?, SetupEditResult> setValue,
+        Func<string, string, SetupSupport, SetupEditResult> setSwitch)
+    {
+        string cell = edit.Cell;
+        if (ModelValueCells.TryGetValue(cell, out SetupModelValue name)
+            && (name != SetupModelValue.ContextLength || showsContextLimit)
+            && (name != SetupModelValue.ThinkingCap || showsThinkingCap))
+        {
+            if (edit.Value is null) return setValue(edit.ModelId, name, null);
+            return double.TryParse(edit.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number)
+                ? setValue(edit.ModelId, name, number)
+                : RefuseModelEdit("model-value-invalid", $"The {cell} cell must be a number.");
+        }
+
+        if (cell == "default")
+        {
+            return string.Equals(edit.Value, "true", StringComparison.OrdinalIgnoreCase)
+                ? setDefault(edit.ModelId)
+                : RefuseModelEdit("model-default-invalid", "The default cell can only be set to true; make another model the default instead.");
+        }
+
+        if (cell.StartsWith("supports-", StringComparison.Ordinal))
+        {
+            SetupSupport? support = edit.Value switch
+            {
+                null or "default" => SetupSupport.Default,
+                "supported" => SetupSupport.Supported,
+                "unsupported" => SetupSupport.Unsupported,
+                _ => null
+            };
+            return support is { } chosen
+                ? setSwitch(edit.ModelId, cell, chosen)
+                : RefuseModelEdit("model-switch-invalid", $"The {cell} cell must be default, supported or unsupported.");
+        }
+
+        if (cell == "reasoning-levels")
+        {
+            IReadOnlyList<string>? levels = edit.Value switch
+            {
+                null or "default" => null,
+                "" => [],
+                var text => [.. text.Split(',').Select(level => level.Trim())]
+            };
+            return SetModelReasoningLevels(edit.ModelId, levels);
+        }
+
+        return RefuseModelEdit("model-cell-unknown", $"The models table has no editable cell {cell}.");
+    }
+
+    private static SetupEditResult RefuseModelEdit(string code, string message) =>
+        new(SetupEditState.Invalid, [new(code, message, "models")]);
+
+    /// <summary>The refusal message for a value outside its range, or null when the value is allowed. A range check
+    /// that a NaN fails refuses it.</summary>
+    private static string? RefuseModelValue(SetupModelValue name, double value) => name switch
+    {
+        SetupModelValue.ContextLength => IsWhole(value, 4096) ? null : "The context length must be a whole number of 4096 or more.",
+        SetupModelValue.ThinkingCap => IsWhole(value, 256, int.MaxValue) ? null : "The thinking cap must be a whole number of 256 or more.",
+        SetupModelValue.Temperature => value is >= 0 and <= 2 ? null : "Temperature must be between 0 and 2.",
+        SetupModelValue.TopP => value is > 0 and <= 1 ? null : "top_p must be greater than 0 and at most 1.",
+        SetupModelValue.TopK => IsWhole(value, 1, int.MaxValue) ? null : "top_k must be a whole number of 1 or more.",
+        SetupModelValue.PresencePenalty or SetupModelValue.FrequencyPenalty =>
+            value is >= -2 and <= 2 ? null : "The penalty must be between -2 and 2.",
+        SetupModelValue.MaxOutputTokens => IsWhole(value, 1, int.MaxValue) ? null : "Maximum output tokens must be a whole number of 1 or more.",
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, null)
+    };
+
+    private static bool IsWhole(double value, double minimum, double maximum = LargestExactInteger) =>
+        value >= minimum && value <= maximum && value == Math.Floor(value);
+
+    /// <summary>The model's overrides with one number set, or cleared when <paramref name="value"/> is null. The value
+    /// was checked by <see cref="RefuseModelValue"/>.</summary>
+    private static LlmCapabilityOverrides WithModelValue(LlmCapabilityOverrides current, SetupModelValue name, double? value) => name switch
+    {
+        SetupModelValue.ContextLength => current with { MaxContextTokens = value is { } length ? (long)length : null },
+        SetupModelValue.ThinkingCap => current with { ThinkingTokenBudget = value is { } cap ? (int)cap : null },
+        SetupModelValue.Temperature => current with { Temperature = value },
+        SetupModelValue.TopP => current with { TopP = value },
+        SetupModelValue.TopK => current with { TopK = value is { } topK ? (int)topK : null },
+        SetupModelValue.PresencePenalty => current with { PresencePenalty = value },
+        SetupModelValue.FrequencyPenalty => current with { FrequencyPenalty = value },
+        SetupModelValue.MaxOutputTokens => current with { MaxOutputTokens = value is { } tokens ? (int)tokens : null },
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, null)
+    };
+
+    /// <summary>Replaces one model's reasoning levels: null clears the override so the catalog's levels apply, an empty
+    /// list stores an empty set, and each name is a level's kebab-case name.</summary>
+    private SetupEditResult SetModelReasoningLevels(string modelId, IReadOnlyList<string>? names)
+    {
+        if (UsesEngine) return RefuseModelEdit("self-host-capabilities", "A SelfHost engine owns its capabilities.");
+        HashSet<LlmReasoningLevel>? levels = null;
+        if (names is not null)
+        {
+            levels = [];
+            foreach (string name in names)
+            {
+                if (!ReasoningLevelNames.TryGetValue(name, out LlmReasoningLevel level))
+                    return RefuseModelEdit("model-level-unknown", $"Unknown reasoning level {name}.");
+                levels.Add(level);
+            }
+        }
+        return Edit(() => SetModelOverride(modelId, current => current with { ReasoningLevels = levels }));
+    }
+
+    private static string ReasoningLevelName(LlmReasoningLevel level) =>
+        level == LlmReasoningLevel.ExtraHigh ? "extra-high" : level.ToString().ToLowerInvariant();
+
+    /// <summary>A row's six kept values, each null when unset.</summary>
+    private static Dictionary<SetupModelValue, double?> ModelValues(LlmCapabilityOverrides? overrides) => new()
+    {
+        [SetupModelValue.Temperature] = overrides?.Temperature,
+        [SetupModelValue.TopP] = overrides?.TopP,
+        [SetupModelValue.TopK] = overrides?.TopK,
+        [SetupModelValue.PresencePenalty] = overrides?.PresencePenalty,
+        [SetupModelValue.FrequencyPenalty] = overrides?.FrequencyPenalty,
+        [SetupModelValue.MaxOutputTokens] = overrides?.MaxOutputTokens
+    };
+
+    /// <summary>A row's support switches. An unset switch, and one holding Unknown, which no row edit writes, read as Default.</summary>
+    private static Dictionary<string, SetupSupport> ModelSwitchStates(LlmCapabilityOverrides? overrides) =>
+        ModelSwitches.ToDictionary(item => item.Name, item => overrides is null ? SetupSupport.Default : item.Get(overrides) switch
+        {
+            InferenceSupport.Supported => SetupSupport.Supported,
+            InferenceSupport.Unsupported => SetupSupport.Unsupported,
+            _ => SetupSupport.Default
+        }, StringComparer.Ordinal);
+
+    /// <summary>A row's reasoning-level names in level order, or null when the model has no override.</summary>
+    private static List<string>? ModelReasoningLevels(LlmCapabilityOverrides? overrides) =>
+        overrides?.ReasoningLevels is { } levels
+            ? [.. Enum.GetValues<LlmReasoningLevel>().Where(levels.Contains).Select(ReasoningLevelName)]
+            : null;
+
+    /// <summary>A row for one listed model.</summary>
+    private SetupModelRow ModelRow(LlmModel model)
+    {
+        _draft.ModelCapabilityOverrides.TryGetValue(model.Id, out LlmCapabilityOverrides? overrides);
+        return new(model.Id, model.DisplayName, true, model.Id == _model,
+            LimitChoice(overrides?.MaxContextTokens,
+                model.MaxContextTokens is { } maximum ? "Default (" + FormatTokens(maximum) + ")" : "Default",
+                LimitOptions(4096, model.MaxContextTokens ?? 1048576)),
+            LimitChoice(overrides?.ThinkingTokenBudget, "No cap",
+                LimitOptions(256, Math.Min(model.MaxOutputTokens ?? 65536,
+                    overrides?.MaxContextTokens is { } context ? context : long.MaxValue))),
+            ModelValues(overrides), UsesEngine ? new Dictionary<string, SetupSupport>() : ModelSwitchStates(overrides),
+            UsesEngine ? null : ModelReasoningLevels(overrides));
+    }
+
+    /// <summary>A row for a model the list lacks, kept because it has a saved value or is the connection's model.</summary>
+    private SetupModelRow UnlistedRow(string modelId)
+    {
+        _draft.ModelCapabilityOverrides.TryGetValue(modelId, out LlmCapabilityOverrides? overrides);
+        return new(modelId, ModelNames.GetValueOrDefault(modelId) ?? modelId, false, modelId == _model,
+            LimitChoice(overrides?.MaxContextTokens, "Default", LimitOptions(4096, 1048576)),
+            LimitChoice(overrides?.ThinkingTokenBudget, "No cap",
+                LimitOptions(256, Math.Min(65536, overrides?.MaxContextTokens ?? long.MaxValue))),
+            ModelValues(overrides), UsesEngine ? new Dictionary<string, SetupSupport>() : ModelSwitchStates(overrides),
+            UsesEngine ? null : ModelReasoningLevels(overrides));
+    }
+
+    /// <summary>A row's dropdown: the saved value selects a matching option; a saved value among none is added as one
+    /// option labelled "N (saved)".</summary>
+    private static SetupLimitChoice LimitChoice(long? value, string defaultLabel, IReadOnlyList<SetupLimitOption> options)
+    {
+        if (value is not { } saved) return new(null, defaultLabel, options);
+        if (options.Any(option => option.Value == saved)) return new(saved, defaultLabel, options);
+        SetupLimitOption[] withSaved = [.. options, new(saved, $"{FormatTokens(saved)} (saved)")];
+        return new(saved, defaultLabel, [.. withSaved.OrderBy(option => option.Value)]);
+    }
+
+    /// <summary>The dropdown options: powers of two from <paramref name="first"/> up to <paramref name="maximum"/>,
+    /// then that maximum when it is not a power of two.</summary>
+    private static List<SetupLimitOption> LimitOptions(long first, long maximum)
+    {
+        var options = new List<SetupLimitOption>();
+        for (long value = first; value <= maximum && value <= long.MaxValue / 2; value *= 2)
+        {
+            options.Add(new(value, FormatTokens(value)));
+        }
+        if (maximum > 0 && (maximum & (maximum - 1)) != 0 && options.All(option => option.Value != maximum))
+        {
+            options.Add(new(maximum, FormatTokens(maximum)));
+        }
+        return options;
+    }
+
+    private static string FormatTokens(long value) => value.ToString("N0", CultureInfo.InvariantCulture);
+
+    /// <summary>Sets or clears one model's member of the model capability overrides. An entry left equal to an empty
+    /// record is removed.</summary>
+    private void SetModelOverride(string modelId, Func<LlmCapabilityOverrides, LlmCapabilityOverrides> change)
     {
         var overrides = new Dictionary<string, LlmCapabilityOverrides>(_draft.ModelCapabilityOverrides, StringComparer.Ordinal);
-        var lengths = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (ContextLengthRow row in _contextRows)
-        {
-            if (row is { ModelId: { } model, Length: { } length }) lengths[model] = length;
-        }
-        foreach ((string model, LlmCapabilityOverrides value) in _draft.ModelCapabilityOverrides)
-        {
-            if (value.MaxContextTokens is null || lengths.ContainsKey(model)) continue;
-            LlmCapabilityOverrides cleared = value with { MaxContextTokens = null };
-            if (cleared == new LlmCapabilityOverrides()) overrides.Remove(model);
-            else overrides[model] = cleared;
-        }
-        foreach ((string model, long length) in lengths)
-        {
-            overrides[model] = (overrides.GetValueOrDefault(model) ?? new()) with { MaxContextTokens = length };
-        }
+        LlmCapabilityOverrides updated = change(overrides.GetValueOrDefault(modelId) ?? new());
+        if (updated == new LlmCapabilityOverrides()) overrides.Remove(modelId);
+        else overrides[modelId] = updated;
         _draft = _draft with { ModelCapabilityOverrides = overrides };
     }
 
     private static bool SameModelOverrides(IReadOnlyDictionary<string, LlmCapabilityOverrides> first,
         IReadOnlyDictionary<string, LlmCapabilityOverrides> second) =>
         first.Count == second.Count
-        && first.All(pair => second.TryGetValue(pair.Key, out LlmCapabilityOverrides? other) && other == pair.Value);
+        && first.All(pair => second.TryGetValue(pair.Key, out LlmCapabilityOverrides? other)
+            && (pair.Value with { ReasoningLevels = null }) == (other with { ReasoningLevels = null })
+            && (pair.Value.ReasoningLevels is { } levels
+                ? other.ReasoningLevels is { } otherLevels && levels.SetEquals(otherLevels)
+                : other.ReasoningLevels is null));
 
     // OpenAI-compatible Chat and Azure OpenAI use this; they are out of the build (Providers/ChatCompletionsLlmClientBase.cs
     // and OpenAiCompatibleChatLlmClient.cs, under Compile Remove; Connect/src/LLM/Darkspyre.Inference.Connect.LLM.Azure,
@@ -652,6 +977,22 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         if (UsesAzure) _azure!.DeploymentEdited = true;
     }
 
+    /// <summary>Stores the models a model-list read returned, their listing state and the display names the model
+    /// field shows.</summary>
+    internal void LoadedModels(IReadOnlyList<LlmModel> models)
+    {
+        Models = models;
+        ModelNames = models.DistinctBy(model => model.Id, StringComparer.Ordinal)
+            .ToDictionary(model => model.Id, model => model.DisplayName, StringComparer.Ordinal);
+        ModelListing = new(SetupModelListingState.Loaded, null);
+    }
+
+    /// <summary>Reports that a model-list read is running.</summary>
+    internal void ModelListLoading() => ModelListing = new(SetupModelListingState.Loading, null);
+
+    /// <summary>Reports that a model-list read failed, with its message.</summary>
+    internal void ModelListFailed(string message) => ModelListing = new(SetupModelListingState.Failed, message);
+
     // OpenAI-compatible Chat, Azure OpenAI and Google Vertex AI use this; they are out of the build
     // (Providers/ChatCompletionsLlmClientBase.cs and OpenAiCompatibleChatLlmClient.cs, under Compile Remove;
     // Connect/src/LLM/Darkspyre.Inference.Connect.LLM.Azure and .LLM.Vertex, outside the solution). It moves into their own
@@ -679,6 +1020,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         {
             actions.Add(new(signIn.ActionId, signIn.DisplayName, SetupActionPurpose.Authenticate,
                 SetupSideEffect.Network | SetupSideEffect.BrowserInteraction));
+            if (HasSignInToken && DeviceCode is null && BrowserAuthorization is null) actions.Add(SignOutAction);
         }
         if (DeviceCode is not null || BrowserAuthorization is not null)
         {
@@ -703,6 +1045,9 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
 
     private static SetupActionDescriptor CancelAction { get; } =
         new("cancel-authorization", "Cancel authorization", SetupActionPurpose.CancelAuthentication, SetupSideEffect.None);
+
+    private static SetupActionDescriptor SignOutAction { get; } =
+        new("sign-out", "Sign out", SetupActionPurpose.SignOut, SetupSideEffect.None);
 
     /// <summary>Rebuilds <see cref="InferenceSettings.Interaction"/> from the sign-in in progress.</summary>
     internal void RefreshInteraction()
@@ -766,6 +1111,20 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         Interaction = null;
     }
 
+    /// <summary>Clears the draft's sign-in; Save sends a credential Clear. The connection's other values stay.</summary>
+    internal void SignOut()
+    {
+        _draft = _draft with { Credential = null };
+        _credentialChange = SetupSecretEditKind.Clear;
+        ClearAuthorization();
+        Status = Status with
+        {
+            Authenticated = SetupObservation.Known(false),
+            Verified = SetupObservation.Unknown,
+            Ready = SetupObservation.Unknown
+        };
+    }
+
     /// <summary>Stores a sign-in's credential in these settings; Save commits it.</summary>
     internal void AcceptCredential(string credentialJson)
     {
@@ -815,13 +1174,6 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         if (KeptApiKey && !UsesAzure && !UsesChatCompletions
             && string.IsNullOrWhiteSpace(Credential.ApiKey) && Credential.SecretHeaders.Count == 0)
         { issues.Add(new("key-required", "An API credential is required.", "api-key")); }
-        if (_definition.OffersContextLengths)
-        {
-            if (_contextRows.Any(row => row.ModelId is null || row.Length is null))
-            { issues.Add(new("context-length-incomplete", "Enter a model and a context length, or remove the row.", "context-lengths")); }
-            if (_contextRows.Where(row => row.ModelId is not null).GroupBy(row => row.ModelId, StringComparer.Ordinal).Any(group => group.Count() > 1))
-            { issues.Add(new("context-length-duplicate", "Each model takes one context length.", "context-lengths")); }
-        }
         if (UsesAzure)
         {
             SetupIssue[] azureIssues = _azure!.Validate(_model);
@@ -899,11 +1251,15 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
     // .LLM.Vertex and .LLM.Azure, outside the solution). It moves into their own libraries when they return to the build.
     private IReadOnlyDictionary<LlmTransport, ILlmSetupEnvironment>? _environments;
     private LlmAgentProviderService? _agents;
+    private readonly LlmModelListCache _modelLists;
+    private readonly Lock _viewsGate = new();
+    private readonly Dictionary<LlmSettings, string> _modelListViews = new(ReferenceEqualityComparer.Instance);
     private readonly LlmOperationLifetime _lifetime = new();
 
     internal LlmSettingsManager(IReadOnlyDictionary<LlmTransport, ILlmClient> clients, IEnumerable<ILlmAuthenticator> authenticators,
         IReadOnlyDictionary<LlmTransport, ILlmSetupEnvironment> environments, ISetupCommitTarget<LlmSetupChanges> target,
-        InferenceTask task, IEnumerable<ILlmEmbeddingClient> embeddingClients, LlmAgentProviderService? agents = null)
+        InferenceTask task, IEnumerable<ILlmEmbeddingClient> embeddingClients, LlmModelListCache modelLists,
+        LlmAgentProviderService? agents = null)
         : base(target)
     {
         if (task is not (InferenceTask.TextGeneration or InferenceTask.Embedding))
@@ -914,6 +1270,7 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
         _embeddingClients = [.. embeddingClients];
         _environments = environments;
         _agents = agents;
+        _modelLists = modelLists;
     }
 
     /// <summary>Returns settings for <paramref name="transport"/>, blank or from the saved connection.</summary>
@@ -958,10 +1315,40 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
     }
 
     /// <inheritdoc />
+    public override async Task<SetupEditResult> LoadModelsAsync(InferenceSettings settings, bool refresh,
+        CancellationToken cancellationToken = default)
+    {
+        if (settings is not LlmSettings llmSettings) return await base.LoadModelsAsync(settings, refresh, cancellationToken).ConfigureAwait(false);
+        using var operation = _lifetime.Enter(cancellationToken);
+        llmSettings.ModelListLoading();
+        try
+        {
+            await using LlmProviderService service = Service(llmSettings, operation.Token);
+            Fence(operation.Token);
+            IReadOnlyList<LlmModel> models = refresh
+                ? await service.RefreshModelsAsync(llmSettings.Identity.Id, operation.Token).ConfigureAwait(false)
+                : await service.ListModelsAsync(llmSettings.Identity.Id, operation.Token).ConfigureAwait(false);
+            Fence(operation.Token);
+            llmSettings.LoadedModels(models);
+            return SetupEditResult.Applied;
+        }
+        catch (Exception error) when (error is not OperationCanceledException && !IsStopping(operation.Token))
+        {
+            llmSettings.ModelListFailed(error.Message);
+            return new(SetupEditState.Invalid, [new("model-list-failed", error.Message, "models")]);
+        }
+    }
+
+    /// <inheritdoc />
     protected override async Task<SetupActionResult> RunCoreAsync(LlmSettings settings, SetupActionDescriptor action,
         IProgress<SetupProgress>? progress, CancellationToken cancellationToken)
     {
         Fence(cancellationToken);
+        if (action.Id == "sign-out")
+        {
+            settings.SignOut();
+            return SetupActionResult.Completed;
+        }
         RuntimeInputAdmission.Validate(settings.CurrentConnection());
         if (action.Id == "test" && settings.SetupTask == InferenceTask.Embedding)
             return await TestEmbeddingAsync(settings, cancellationToken).ConfigureAwait(false);
@@ -1016,7 +1403,7 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
                 var regions = await environment.GetRegionsAsync(settings.AwsProfile, cancellationToken).ConfigureAwait(false);
                 Fence(cancellationToken);
                 return InferenceSettings.Page(query, regions);
-            case var modelField when modelField == "model" || modelField.StartsWith("context-model-", StringComparison.Ordinal):
+            case "model":
                 {
                     // A connection that runs only on its own sign-in's token lists models with that token, never through
                     // its command-line tool's login.
@@ -1033,13 +1420,13 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
                         return new([], State: SetupChoiceState.Unavailable,
                             Issues: [new("manual-model", "This connection requires manual model entry.", "model", Severity: SetupIssueSeverity.Warning)]);
                     }
-                    IReadOnlyList<LlmModel> models = await service.ListModelsAsync(settings.Identity.Id, cancellationToken).ConfigureAwait(false);
+                    // The cached list serves an ordinary query; only an explicit refresh asks the provider again.
+                    IReadOnlyList<LlmModel> models = query.Refresh
+                        ? await service.RefreshModelsAsync(settings.Identity.Id, cancellationToken).ConfigureAwait(false)
+                        : await service.ListModelsAsync(settings.Identity.Id, cancellationToken).ConfigureAwait(false);
                     Fence(cancellationToken);
-                    if (fieldId == "model")
-                    {
-                        settings.ModelNames = models.DistinctBy(model => model.Id, StringComparer.Ordinal)
-                            .ToDictionary(model => model.Id, model => model.DisplayName, StringComparer.Ordinal);
-                    }
+                    settings.ModelNames = models.DistinctBy(model => model.Id, StringComparer.Ordinal)
+                        .ToDictionary(model => model.Id, model => model.DisplayName, StringComparer.Ordinal);
                     return InferenceSettings.Page(query, models.Select(model => new SetupChoice(model.Id, model.DisplayName, model.AvailabilityReason ?? model.OwnedBy)
                     { Tags = ModelTags(model) })
                         .OrderBy(choice => choice.Value, StringComparer.Ordinal));
@@ -1104,7 +1491,7 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
         {
             return new(SetupActionState.Unavailable, [new("explicit-test-required", "This provider requires an explicit inference test to confirm remote access.")]);
         }
-        await service.ListModelsAsync(settings.Identity.Id, token).ConfigureAwait(false);
+        await service.RefreshModelsAsync(settings.Identity.Id, token).ConfigureAwait(false);
         Fence(token);
         settings.Status = settings.Status with
         {
@@ -1161,7 +1548,7 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
                 ModelId = settings.ModelId,
                 Runtime = new() { WorkingDirectory = string.Empty, Policy = new LlmAgentHostRuntimePolicy { Sandbox = LlmAgentSandboxMode.ReadOnly } },
                 ToolHandler = (_, _) => throw new NotSupportedException("Setup tests grant no host tools.")
-            }, token).ConfigureAwait(false);
+            }, _ => Task.FromResult(settings.CurrentConnection()), token).ConfigureAwait(false);
             Fence(token);
             completed = false;
             await foreach (LlmAgentEvent item in session.RunTurnAsync(new()
@@ -1221,8 +1608,14 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
     private LlmProviderService Service(LlmSettings settings, CancellationToken token)
     {
         Fence(token);
+        string view;
+        lock (_viewsGate)
+        {
+            if (!_modelListViews.TryGetValue(settings, out view!))
+                _modelListViews.Add(settings, view = Guid.NewGuid().ToString("N"));
+        }
         return new(new SettingsSource(settings, this), [Client(settings.Transport)], _authenticators!,
-            () => Fence(token));
+            () => Fence(token), _modelLists, view);
     }
 
     private sealed class SettingsSource(LlmSettings settings, LlmSettingsManager owner) : ILlmConnectionSource
@@ -1266,6 +1659,11 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
     private Task Retire() => _lifetime.RetireAsync(() =>
     {
         _clients = null; _authenticators = null; _environments = null; _embeddingClients = null;
+        lock (_viewsGate)
+        {
+            foreach (string view in _modelListViews.Values) _modelLists.RetireView(view);
+            _modelListViews.Clear();
+        }
         Interlocked.Exchange(ref _agents, null);
         DetachCommitTarget();
         return Task.CompletedTask;

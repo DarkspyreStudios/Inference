@@ -15,8 +15,9 @@
     <NoWarn>$(NoWarn);NU5100</NoWarn>
   </PropertyGroup>
   <Import Project="$(DarkspyreCommonSourceRoot)/build/LocalServices/SubscriberPackage.targets" />
-  <!-- The package carries these libraries in lib/: Darkspyre.Common's LocalServices libraries are not published. -->
+  <!-- The package carries LocalServices and LocalIpc in lib/; Connect.Common owns the shared telemetry contract. -->
   <ItemGroup>
+    <ProjectReference Include="../../Common/Darkspyre.Inference.Connect.Common/Darkspyre.Inference.Connect.Common.csproj" />
     <ProjectReference Include="../Darkspyre.Inference.Connect.HostTools.Contracts/Darkspyre.Inference.Connect.HostTools.Contracts.csproj" PrivateAssets="all" />
     <ProjectReference Include="$(DarkspyreCommonSourceRoot)/src/Darkspyre.LocalServices.Contracts/Darkspyre.LocalServices.Contracts.csproj" PrivateAssets="all" />
     <ProjectReference Include="$(DarkspyreCommonSourceRoot)/src/Darkspyre.LocalServices/Darkspyre.LocalServices.csproj" PrivateAssets="all" />
@@ -29,7 +30,7 @@
   <Target Name="AddHostToolsLibrariesToPackage" DependsOnTargets="ResolveReferences">
     <ItemGroup>
       <_HostToolsPackLibrary Include="@(ReferenceCopyLocalPaths)"
-                             Condition="'%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference' and '%(ReferenceCopyLocalPaths.Extension)' == '.dll'" />
+                             Condition="'%(ReferenceCopyLocalPaths.ReferenceSourceTarget)' == 'ProjectReference' and '%(ReferenceCopyLocalPaths.Extension)' == '.dll' and '%(ReferenceCopyLocalPaths.Filename)' != 'Darkspyre.Inference.Connect.Common' and '%(ReferenceCopyLocalPaths.Filename)' != 'Darkspyre.Inference.Common' and '%(ReferenceCopyLocalPaths.Filename)' != 'Darkspyre.Common.Telemetry'" />
       <BuildOutputInPackage Include="@(_HostToolsPackLibrary)" />
       <BuildOutputInPackage Include="@(_HostToolsPackLibrary->'%(RootDir)%(Directory)%(Filename).xml')"
                             Condition="Exists('%(RootDir)%(Directory)%(Filename).xml')" />

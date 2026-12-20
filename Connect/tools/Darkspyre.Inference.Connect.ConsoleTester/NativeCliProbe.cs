@@ -511,6 +511,8 @@ internal sealed class ClaudeCliRecorder(IClaudeCliSessionProcessFactory inner) :
         public Task<ClaudeCliProcessResult> WaitForExitAsync(CancellationToken cancellationToken = default) =>
             process.WaitForExitAsync(cancellationToken);
 
+        public Task KillAsync() => process.KillAsync();
+
         public ValueTask DisposeAsync() => process.DisposeAsync();
 
         /// <summary>Whether the CLI process exits within the time given.</summary>

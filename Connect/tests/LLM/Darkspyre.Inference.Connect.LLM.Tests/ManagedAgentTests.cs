@@ -359,7 +359,8 @@ public sealed class ManagedAgentTests
 
             """.Replace("ALIAS", alias, StringComparison.Ordinal) : DirectCodexTests.Completed));
         var client = new OpenAiResponsesLlmClient(new HttpClient(handler));
-        LlmConnection connection = DirectCodexTests.OpenAiConnection("http://local.test/v1");
+        LlmConnection connection = DirectCodexTests.OpenAiConnection("http://local.test/v1") with
+        { Catalog = [new("qwen3", "Qwen3") { MaxContextTokens = 131072 }] };
         var calls = new List<LlmAgentToolCall>();
         await using ManagedAgentSession session = await ManagedAgentSession.CreateAsync("local", connection, new()
         {
@@ -375,9 +376,9 @@ public sealed class ManagedAgentTests
             },
             HostedTools = [new LlmImageGenerationTool()],
             CallerServices = new() { Resources = new ResourcePreparationTests.Resources(new("workspace", "session", 0, []), []) }
-        }, [new("qwen3", "Qwen3") { MaxContextTokens = 131072 }], client,
+        }, client,
             (request, token) => client.StreamAsync(connection, request, token),
-            model => client.GetCapabilities(connection, model), new LearnedModelContext());
+            (current, model) => client.GetCapabilities(current, model), _ => Task.FromResult(connection), new LearnedModelContext());
 
         List<LlmAgentEvent> events = await Read(session.RunTurnAsync(Turn("look it up") with
         {
@@ -535,18 +536,24 @@ public sealed class ManagedAgentTests
             new() { Version = "1", Transport = LlmTransport.OpenAiCodex, Endpoint = "https://provider.test/codex" };
         /// <summary>The connection the session uses; <see cref="Connection"/> unless a test sets one.</summary>
         public LlmConnection SessionConnection { get; init; } = Connection;
-        public ManagedAgentSession Create(LlmAgentSessionOptions? options = null) => ManagedAgentSession.CreateAsync(
-            ConnectionId, SessionConnection,
-            options ?? Options(), [new("test", "Test") { MaxContextTokens = Window, MaxOutputTokens = 100 }, new("other", "Other") { MaxContextTokens = 2000, MaxOutputTokens = 100 }], this, Stream,
-            _ => Capabilities ?? new()
+        public ManagedAgentSession Create(LlmAgentSessionOptions? options = null)
+        {
+            LlmConnection connection = SessionConnection with
             {
-                SupportsAgentSessions = InferenceSupport.Supported,
-                SupportsAgentToolUse = InferenceSupport.Supported,
-                SupportsAgentTurnInstructions = InferenceSupport.Supported,
-                RichContentSupported = RichContentRoutes.Responses,
-                HostedTools = HostedKinds,
-                Agent = ManagedAgentPolicy.Capabilities
-            }, Learned).GetAwaiter().GetResult();
+                Catalog = [new("test", "Test") { MaxContextTokens = Window, MaxOutputTokens = 100 },
+                    new("other", "Other") { MaxContextTokens = 2000, MaxOutputTokens = 100 }]
+            };
+            return ManagedAgentSession.CreateAsync(ConnectionId, connection, options ?? Options(), this, Stream,
+                (_, _) => Capabilities ?? new()
+                {
+                    SupportsAgentSessions = InferenceSupport.Supported,
+                    SupportsAgentToolUse = InferenceSupport.Supported,
+                    SupportsAgentTurnInstructions = InferenceSupport.Supported,
+                    RichContentSupported = RichContentRoutes.Responses,
+                    HostedTools = HostedKinds,
+                    Agent = ManagedAgentPolicy.Capabilities
+                }, _ => Task.FromResult(connection), Learned).GetAwaiter().GetResult();
+        }
         public LearnedModelContext Learned { get; } = new();
         /// <summary>The connection id the session learns under.</summary>
         public string ConnectionId { get; init; } = "test-connection";

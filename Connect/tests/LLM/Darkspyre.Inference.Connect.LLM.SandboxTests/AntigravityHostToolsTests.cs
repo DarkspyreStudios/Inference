@@ -30,7 +30,7 @@ public sealed class AntigravityHostToolsTests : IDisposable
         var process = new ScriptedAgy();
         try
         {
-            await using ILlmAgentSession session = await HostToolAgents(process).StartSessionAsync("connection", Connection(), HostToolOptions());
+            await using ILlmAgentSession session = await HostToolAgents(process).StartSessionAsync("connection", Connection(), HostToolOptions(), _ => Task.FromResult(Connection()));
             await AntigravityHostTools.ReleaseAsync(CancellationToken.None);
 
             await foreach (LlmAgentEvent _ in session.RunTurnAsync(new() { Input = [new LlmAgentTextContent("Again")] })) { }

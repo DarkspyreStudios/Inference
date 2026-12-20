@@ -100,7 +100,7 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
             CallerServices = new() { Resources = access },
             Tools = [new LlmAgentToolDefinition { Name = "hold", InputSchema = JsonElement.Parse("{\"type\":\"object\"}") }],
             ToolHandler = (_, _) => Task.FromResult(new LlmToolOutput { Parts = [new LlmToolOutputSessionResource(generated)] })
-        });
+        }, _ => Task.FromResult(Connection()));
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await using IAsyncEnumerator<LlmAgentEvent> feed = await HostTurnAsync(session, process, limit.Token);
         // The turn's input carried the selection; the tool's result reads only the resource it names.
@@ -132,7 +132,7 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
             ModelId = "claude-test",
             Runtime = new() { WorkingDirectory = _directory },
             ToolHandler = (_, _) => { Interlocked.Increment(ref hostCalls); return Task.FromResult(LlmToolOutput.FromText("host")); }
-        });
+        }, _ => Task.FromResult(Connection()));
 
         process.Push(ToolUse("tu1", "update_plan"));
         process.Push(ToolCall("c1", 1, "update_plan", new { plan = new[] { new { step = "look", status = "in_progress" } } }));
@@ -162,7 +162,7 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
                 Interlocked.Decrement(ref running);
                 return LlmToolOutput.FromText("done");
             }
-        });
+        }, _ => Task.FromResult(Connection()));
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         process.Push(ToolUse("tu1"));
@@ -185,7 +185,7 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
         var second = new ManualProcess();
         var factory = new Factory(first, second);
         await using ILlmAgentSession session = await Client(factory).StartSessionAsync("connection", Connection(),
-            Options(History(("t1", Words("alpha", 2000), "first answer"), ("t2", "second question", "second answer")), Window(4000)));
+            Options(History(("t1", Words("alpha", 2000), "first answer"), ("t2", "second question", "second answer")), Window(4000)), _ => Task.FromResult(Connection()));
 
         LlmAgentCompactedEvent? compacted = await session.CompactNowAsync();
 
@@ -210,7 +210,7 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
     {
         var process = new ManualProcess();
         await using ILlmAgentSession session = await Client(new Factory(process)).StartSessionAsync("connection", Connection(),
-            Options(History(("t1", "first question", "first answer")), null) with { ModelId = "claude-sonnet-4-5" });
+            Options(History(("t1", "first question", "first answer")), null) with { ModelId = "claude-sonnet-4-5" }, _ => Task.FromResult(Connection()));
 
         LlmAgentContextStatus status = await session.GetContextStatusAsync();
         LlmAgentContextStatus prospective = await session.GetContextStatusAsync(new() { Input = [new LlmAgentTextContent(Words("gamma", 100))] });
@@ -244,7 +244,7 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
         process.Push(ToolCall("c1", 1));
         await entered.Task.WaitAsync(limit.Token);
 
-        await session.SteerAsync(turnId, [new LlmAgentTextContent("Also end with BANANA.")], [], limit.Token);
+        await session.SteerAsync(turnId, Guid.NewGuid().ToString("N"), [new LlmAgentTextContent("Also end with BANANA.")], [], [], limit.Token);
 
         string steerId = await process.WaitForUserMessage(limit.Token, index: 1);
         JsonElement steer = process.Writes().Single(root => root.GetProperty("type").GetString() == "user"
@@ -336,8 +336,11 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
         return feed;
     }
 
-    private Task<ILlmAgentSession> Start(ManualProcess process, LlmConnection? connection = null) =>
-        Client(new Factory(process)).StartSessionAsync("connection", connection ?? Connection(), new() { ModelId = "claude-test", Runtime = new() { WorkingDirectory = _directory } });
+    private Task<ILlmAgentSession> Start(ManualProcess process, LlmConnection? connection = null)
+    {
+        LlmConnection live = connection ?? Connection();
+        return Client(new Factory(process)).StartSessionAsync("connection", live, new() { ModelId = "claude-test", Runtime = new() { WorkingDirectory = _directory } }, _ => Task.FromResult(live));
+    }
 
     private Task<ILlmAgentSession> StartWithTool(ManualProcess process, LlmAgentToolHandler handler) =>
         Client(new Factory(process)).StartSessionAsync("connection", Connection(), new()
@@ -346,7 +349,7 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
             Runtime = new() { WorkingDirectory = _directory },
             Tools = [new LlmAgentToolDefinition { Name = "hold", Description = "Holds.", InputSchema = Json(new { type = "object" }) }],
             ToolHandler = handler,
-        });
+        }, _ => Task.FromResult(Connection()));
 
     private static object ToolUse(string id, string name = "hold") => new
     {
@@ -514,6 +517,13 @@ public sealed partial class ClaudeAgentResourcesTests : IDisposable
 
         public Task<ClaudeCliProcessResult> WaitForExitAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new ClaudeCliProcessResult(0, string.Empty, string.Empty));
+
+        // A killed CLI's output ends.
+        public Task KillAsync()
+        {
+            _output.Writer.TryComplete();
+            return Task.CompletedTask;
+        }
 
         public ValueTask DisposeAsync()
         {

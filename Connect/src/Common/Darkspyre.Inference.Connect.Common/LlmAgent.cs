@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Darkspyre.Common.Telemetry;
 using Darkspyre.Inference.Common.LLM;
 
 namespace Darkspyre.Inference.Connect.LLM;
@@ -302,6 +303,13 @@ public sealed record LlmAgentTurnRequest
     /// <summary>May be empty: the turn then sends the context as it is.</summary>
     public IReadOnlyList<LlmAgentContent> Input { get; init; } = [];
 
+    /// <summary>
+    /// Context sent after <see cref="Input"/> in this turn's user message, separated from it by a blank line. A session
+    /// that keeps its own context retains only <see cref="Input"/> once the turn ends, so a later turn never carries it.
+    /// </summary>
+    /// <gotcha>A provider that keeps its own thread, such as a CLI, receives it with the input and may keep it.</gotcha>
+    public IReadOnlyList<LlmAgentContent> TurnContext { get; init; } = [];
+
     /// <summary>Provider-neutral binary content supplied with this turn.</summary>
     public IReadOnlyList<LlmMessageAttachment> Attachments { get; init; } = [];
 
@@ -313,6 +321,9 @@ public sealed record LlmAgentTurnRequest
 
     /// <summary>The requested tier; null is Auto.</summary>
     public LlmServiceTier? ServiceTier { get; init; }
+
+    /// <summary>True asks for the model's security-access level, false for its standard level; null sends no choice.</summary>
+    public bool? SecurityAccess { get; init; }
 
     /// <summary>
     /// The number of agents a multi-agent model runs for this turn; null leaves the provider's default in place. The
@@ -331,6 +342,11 @@ public sealed record LlmAgentTurnRequest
 
     /// <summary>Tool choice for the turn's first model step; later steps use Auto. Not sent without tools.</summary>
     public LlmToolChoice? ToolChoice { get; init; }
+
+    /// <summary>Opaque correlation for this turn's provider observations, or null when unavailable.</summary>
+    [JsonIgnore] public TelemetryCarrier? Telemetry { get; init; }
+
+    [JsonIgnore] internal TurnTelemetry? TurnTelemetry { get; init; }
 }
 
 /// <summary>The outcome class of a finished turn.</summary>
@@ -355,7 +371,20 @@ public abstract record LlmAgentEvent(string ThreadId, string? TurnId)
     public virtual string ThreadId { get; init; } = ThreadId;
     /// <summary>The turn the event belongs to, or null outside a turn.</summary>
     public virtual string? TurnId { get; init; } = TurnId;
+    /// <summary>The provider request correlation carried by generated content, or null when unavailable.</summary>
+    [JsonIgnore] public TelemetryCarrier? Telemetry { get; init; }
 }
+
+/// <summary>The agent took a steered input into a turn.</summary>
+/// <param name="ThreadId">The conversation that received the input.</param>
+/// <param name="TurnId">The turn that received the input.</param>
+/// <param name="SteerId">The caller's identity for the steered input.</param>
+public sealed record LlmAgentSteerTakenEvent(string ThreadId, string TurnId, string SteerId)
+    : LlmAgentEvent(ThreadId, HostedEventFacts.Identity(TurnId));
+
+/// <summary>The runtime knows that it did not admit a steering request.</summary>
+/// <param name="message">The reason the request was not admitted.</param>
+public sealed class LlmSteerNotAdmittedException(string message) : InvalidOperationException(message);
 
 /// <summary>A turn began.</summary>
 /// <param name="ThreadId">The conversation the event belongs to.</param>
@@ -606,7 +635,14 @@ internal interface ILlmAgentClient
         string connectionId,
         LlmConnection connection,
         LlmAgentSessionOptions options,
+        LiveConnection live,
         CancellationToken cancellationToken = default);
+
+    /// <summary>The request settings this client applies to <paramref name="modelId"/>'s agent turns on this connection
+    /// when the turn sets no sampling or output cap: the seven required names first, then any other it sends.</summary>
+    /// <gotcha>A description, not a capture: it reads only the connection and the client's own rules, and calls no
+    /// provider.</gotcha>
+    IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId);
 }
 
 /// <summary>
@@ -620,6 +656,7 @@ internal interface ILlmAgentResumeClient : ILlmAgentClient
         string connectionId,
         LlmConnection connection,
         string threadId,
+        LiveConnection live,
         LlmAgentResumeOptions? options = null,
         CancellationToken cancellationToken = default);
 }
@@ -695,9 +732,14 @@ public interface ILlmAgentSession : IAsyncDisposable
         LlmAgentTurnRequest request,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Adds input to the running turn.</summary>
+    /// <summary>Adds input to the running turn. The session reports its admission with <see cref="LlmAgentSteerTakenEvent"/>.</summary>
     /// <param name="turnId">The running turn the input joins.</param>
+    /// <param name="steerId">The caller's identity for this input, unique per conversation.</param>
     /// <param name="input">The input content, which cannot be empty.</param>
+    /// <param name="turnContext">
+    /// Context sent after the input, as <see cref="LlmAgentTurnRequest.TurnContext"/> is for a turn; the session's own
+    /// context retains only <paramref name="input"/> once the turn ends. Empty sends the input alone.
+    /// </param>
     /// <param name="attachments">
     /// The binary content sent with the input, as <see cref="LlmAgentTurnRequest.Attachments"/> sends a turn's.
     /// Pass none unless <see cref="LlmAgentCapabilities.SupportsSteeringAttachments"/> is
@@ -707,12 +749,21 @@ public interface ILlmAgentSession : IAsyncDisposable
     /// <param name="cancellationToken">Cancels the call.</param>
     Task SteerAsync(
         string turnId,
+        string steerId,
         IReadOnlyList<LlmAgentContent> input,
+        IReadOnlyList<LlmAgentContent> turnContext,
         IReadOnlyList<LlmMessageAttachment> attachments,
         CancellationToken cancellationToken = default);
 
     /// <summary>Interrupts the running turn.</summary>
     Task InterruptAsync(string turnId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Ends the session now: cancels every operation, ends any process the runtime owns, and releases the session without
+    /// waiting for running operations to drain. The session cannot be used again. DisposeAsync after it completes at once.
+    /// </summary>
+    /// <gotcha>Unlike DisposeAsync, this does not wait for a running stream or tool call to finish; their results are lost.</gotcha>
+    Task TerminateAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Session-lifetime events outside host turns: resource changes, output hints and provider-started turns.

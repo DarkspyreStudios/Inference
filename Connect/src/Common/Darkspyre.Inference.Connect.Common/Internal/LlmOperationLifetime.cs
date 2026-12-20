@@ -12,6 +12,9 @@ internal sealed class LlmOperationLifetime : IDisposable, IAsyncDisposable
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<Exception> _streamCleanupFailures = [];
     private TaskCompletionSource? _retired;
+    private TaskCompletionSource? _terminated;
+    // Set once a retirement completed on its own, without a termination; a later termination returns it and runs nothing.
+    private bool _retirementSettled;
     private int _active;
 
     internal Lease Enter(CancellationToken cancellationToken)
@@ -166,13 +169,58 @@ internal sealed class LlmOperationLifetime : IDisposable, IAsyncDisposable
         return completion.Task;
     }
 
+    /// <summary>
+    /// Ends the lifetime now: refuses new operations, cancels every running one and runs <paramref name="terminate"/>
+    /// once, without waiting for the running operations to drain or for a release already under way. The termination
+    /// owns the one completion: a retirement begun earlier, and every later one, completes with the termination's result.
+    /// Only a retirement that has already completed is returned as it is, and then nothing runs.
+    /// </summary>
+    internal Task TerminateAsync(Func<Task> terminate)
+    {
+        TaskCompletionSource completion;
+        lock (_gate)
+        {
+            if (_terminated is not null) return _terminated.Task;
+            if (_retirementSettled) return _retired!.Task;
+            _terminated = completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _retired ??= completion;
+        }
+        _ = CompleteTerminationAsync(completion, terminate);
+        return completion.Task;
+    }
+
+    // Attempts the cancellation and the force independently; a failure of one does not skip the other.
+    [SuppressMessage("Design", "CA1031", Justification = "The termination completion preserves failures for the terminating caller and every retirement.")]
+    private async Task CompleteTerminationAsync(TaskCompletionSource completion, Func<Task> terminate)
+    {
+        var failures = new List<Exception>();
+        try { await _stop.CancelAsync().ConfigureAwait(false); }
+        catch (Exception error) { failures.Add(error); }
+        try { await terminate().ConfigureAwait(false); }
+        catch (Exception error) { failures.Add(error); }
+        TaskCompletionSource retired;
+        lock (_gate) { retired = _retired!; }
+        if (failures.Count == 0)
+        {
+            retired.TrySetResult();
+            completion.TrySetResult();
+            return;
+        }
+        Exception failure = failures.Count == 1 ? failures[0] : new AggregateException(failures);
+        retired.TrySetException(failure);
+        completion.TrySetException(failure);
+    }
+
     public ValueTask DisposeAsync() => new(RetireAsync());
 
     public void Dispose() => RetireAsync().GetAwaiter().GetResult();
 
+    // Once a termination exists it owns the completion, so this retirement's own outcome is dropped, and _stop is kept:
+    // the termination's cancellation may still be running its callbacks.
     [SuppressMessage("Design", "CA1031", Justification = "The retirement completion preserves failures for every disposal caller.")]
     private async Task CompleteRetirementAsync(TaskCompletionSource completion, Func<Task>? release)
     {
+        Exception? failure = null;
         try
         {
             Task cancellation = _stop.CancelAsync();
@@ -184,20 +232,23 @@ internal sealed class LlmOperationLifetime : IDisposable, IAsyncDisposable
                 if (both.Exception is { InnerExceptions.Count: > 1 } failures) throw failures;
                 throw;
             }
-            _stop.Dispose();
-            completion.TrySetResult();
         }
-        catch (Exception error)
+        catch (Exception error) { failure = error; }
+        lock (_gate)
         {
-            _stop.Dispose();
-            completion.TrySetException(error);
+            if (_terminated is not null) return;
+            _retirementSettled = true;
         }
+        _stop.Dispose();
+        if (failure is null) completion.TrySetResult();
+        else completion.TrySetException(failure);
     }
 
     [SuppressMessage("Design", "CA1031", Justification = "All owned release stages settle before their actual failures are reported.")]
     private async Task DrainAndReleaseAsync(Func<Task>? release)
     {
         await _drained.Task.ConfigureAwait(false);
+        lock (_gate) { if (_terminated is not null) return; }
         Exception? releaseFailure = null;
         try { if (release is not null) await release().ConfigureAwait(false); }
         catch (Exception error) { releaseFailure = error; }

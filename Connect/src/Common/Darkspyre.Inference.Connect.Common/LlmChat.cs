@@ -32,6 +32,10 @@ internal sealed record LlmChatRequest
     /// <summary>Borrowed caller-owned resource authority. Never part of a portable request.</summary>
     public IInferenceResourceAccess? Resources { get; init; }
 
+    /// <summary>Turn-scoped provider correlation; never part of a provider request.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal TurnTelemetry? Telemetry { get; init; }
+
     public override string ToString() => nameof(LlmChatRequest);
 
     public required string ModelId { get; init; }
@@ -67,6 +71,12 @@ internal sealed record LlmChatRequest
 
     /// <summary>The requested tier after normalization: one the model offers, or null when none is sent.</summary>
     public LlmServiceTier? ServiceTier { get; init; }
+
+    /// <summary>The requested security-access choice, or null to send no choice.</summary>
+    public bool? SecurityAccess { get; init; }
+
+    /// <summary>The agent turn this request belongs to, or null outside an agent turn.</summary>
+    internal Guid? TurnId { get; init; }
 
     /// <summary>The requested agent count after normalization: one the model offers, or null when none is sent.</summary>
     public int? AgentCount { get; init; }

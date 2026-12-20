@@ -64,6 +64,9 @@ public sealed record LlmProviderCapabilities
     /// <summary>The tiers the model offers. Empty means the model offers none and a requested tier is not sent.</summary>
     public IReadOnlySet<LlmServiceTier> ServiceTiers { get; init; } = FrozenSet<LlmServiceTier>.Empty;
 
+    /// <summary>The model's security-access offer, or null when the provider says nothing.</summary>
+    public LlmSecurityAccess? SecurityAccess { get; init; }
+
     /// <summary>The agent counts a multi-agent model accepts. Empty means the model takes no agent count and none is sent.</summary>
     public IReadOnlyList<int> AgentCounts { get; init; } = [];
 
@@ -291,6 +294,34 @@ public sealed record LlmCapabilityOverrides
     /// <summary>The model's context length in tokens. Set, it is the model's limit, above the listed window, the published
     /// value and what refusals taught (B6). Meaningful only in ModelCapabilityOverrides.</summary>
     public long? MaxContextTokens { get; init; }
+
+    /// <summary>The most tokens the model may think per request on this connection; null sends no cap.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public int? ThinkingTokenBudget { get; init; }
+
+    /// <summary>Temperature this model's requests carry when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public double? Temperature { get; init; }
+
+    /// <summary>top_p carried when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public double? TopP { get; init; }
+
+    /// <summary>top_k carried when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public int? TopK { get; init; }
+
+    /// <summary>Presence penalty carried when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public double? PresencePenalty { get; init; }
+
+    /// <summary>Frequency penalty carried when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public double? FrequencyPenalty { get; init; }
+
+    /// <summary>Output token cap carried when the caller sets none; null carries none.</summary>
+    /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
+    public int? MaxOutputTokens { get; init; }
 
     /// <summary>Supported offers the model's service tiers and sends the chosen tier; Unsupported offers none and sends
     /// none. Null takes the transport's default (B13).</summary>

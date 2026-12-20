@@ -23,10 +23,10 @@ internal static class ClaudeDefinition
             new SetupStep
             {
                 Id = "verify-claude-cli",
-                Title = "Sign in to Claude CLI",
-                Instructions = "Install the official Claude CLI, ensure claude is available on PATH, then run claude in a terminal and complete sign-in with the Claude subscription used for prompts.",
-                CompletionRequirement = "The claude auth status --json command must report a signed-in first-party Claude account.",
-                Troubleshooting = "Run claude auth status in a terminal. If it is signed out or uses a different provider, run claude and complete Claude sign-in."
+                Title = "Sign in to a Claude account",
+                Instructions = "Install the official Claude CLI and make sure claude is on PATH. Then press Sign in to a Claude account. This connection signs in with its own Claude account; the computer's own Claude login, in a Terminal or anywhere else, is not used.",
+                CompletionRequirement = "The connection holds a Claude account's sign-in, and the CLI check passes with it.",
+                Troubleshooting = "If calls fail because the connection needs signing in, press Sign in again in this connection's settings."
             },
             ProviderDefinitions.SelectModel
         ]

@@ -1,3 +1,4 @@
+using Darkspyre.Common.Telemetry;
 using Darkspyre.Inference.Common;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
@@ -30,6 +31,49 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
 
     /// <summary>Whether the payload carries a reasoning object for a model with these capabilities. Default true.</summary>
     protected virtual bool SendsReasoning(LlmProviderCapabilities capabilities) => true;
+
+    /// <summary>Reports reasoning-effort, reasoning-summaries and service-tier after the seven required names, each only
+    /// where this payload may actually send it for the model. The payload writes temperature, top_p and
+    /// max_output_tokens, so a kept value of those is reported as the normalization leaves it at each reasoning level;
+    /// it writes no top_k or penalty, so those stay not sent.</summary>
+    public override IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
+    {
+        List<LlmRequestSetting> settings = [.. base.DescribeRequestSettings(connection, modelId)];
+        LlmProviderCapabilities capabilities = GetCapabilities(connection, modelId);
+        string[] keptNames = [LlmRequestSettingNames.Temperature, LlmRequestSettingNames.TopP, LlmRequestSettingNames.MaxOutputTokens];
+        foreach (string name in keptNames)
+        {
+            if (LlmModelValueDescriptions.Describe(connection, modelId, name, capabilities) is { } kept)
+            {
+                settings[settings.FindIndex(setting => setting.Name == name)] = kept;
+            }
+        }
+
+        bool offersReasoning = SendsReasoning(capabilities)
+            && capabilities.ReasoningLevels.Any(static level => level > LlmReasoningLevel.None);
+        if (offersReasoning)
+        {
+            settings.Add(new(LlmRequestSettingNames.ReasoningEffort, null,
+                LlmRequestSettingSource.VariesWithRequest, "reasoning level"));
+        }
+
+        if (offersReasoning && capabilities.SupportsReasoningText != InferenceSupport.Unsupported)
+        {
+            settings.Add(new(LlmRequestSettingNames.ReasoningSummaries, "auto",
+                LlmRequestSettingSource.VariesWithRequest,
+                ReasonsByDefault(connection, modelId)
+                    ? "sent unless the reasoning level is none"
+                    : "sent only when the session picks a level other than none"));
+        }
+
+        if (capabilities.ServiceTiers.Count > 0)
+        {
+            settings.Add(new(LlmRequestSettingNames.ServiceTier, null,
+                LlmRequestSettingSource.VariesWithRequest, "service tier"));
+        }
+
+        return settings;
+    }
 
     /// <summary>The terminal status a stream event's type gives when the response carries none. Default null.</summary>
     protected virtual string? TerminalStatusFromEvent(JsonElement eventRoot) => null;
@@ -263,30 +307,38 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
         HttpResponseMessage? response = null;
         Stream? stream = null;
         IAsyncEnumerator<LlmStreamEvent>? body = null;
+        RequestTelemetry? timing = null;
         Exception? failure = null;
         try
         {
             LlmCredential? credential;
             string[] secrets;
             LlmStreamEvent? observation;
+            LlmStreamEvent? versionObservation;
             try
             {
                 httpRequest = new(HttpMethod.Post, BuildRequestUri(connection, request)) { Content = RequestJson.Content(payload) };
                 ApplyRequestHeaders(httpRequest, connection, request);
                 credential = LlmCredential.Parse(connection.Credential);
-                response = await Http.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-                secrets = [.. httpRequest.Headers.SelectMany(header => header.Value), .. payloadSecrets];
+                timing = request.Telemetry?.Begin();
+                timing?.Sent();
+                response = await SendResponsesAsync(httpRequest, payload, connection, request, cancellationToken).ConfigureAwait(false);
+                secrets = [.. httpRequest.Headers.SelectMany(header => header.Value), .. payloadSecrets,
+                    .. AdditionalProtectedValues(connection)];
                 observation = ObserveAccountUsage(response) is { } observed
                     ? consumption.Publish<LlmStreamEvent>(new AccountUsageObservedEvent(observed)) : null;
+                versionObservation = ObserveModelListVersion(response) is { } version
+                    ? consumption.Publish<LlmStreamEvent>(new ModelListVersionObservedEvent(version)) : null;
             }
             catch (Exception error) { failure = error; throw; }
             if (observation is not null) yield return observation;
+            if (versionObservation is not null) yield return versionObservation;
             try
             {
                 await ThrowIfUnsuccessfulAsync(response, credential, secrets, cancellationToken).ConfigureAwait(false);
                 if ((capabilities.SupportsStreaming != InferenceSupport.Unsupported))
                     stream = await SdkHttpConsumption.ReadAsStreamAsync(response.Content, cancellationToken).ConfigureAwait(false);
-                body = ReadResponseBodyAsync(connection, request, response, stream, capabilities, enforcement, credential, consumption, secrets, cancellationToken)
+                body = ReadResponseBodyAsync(connection, request, response, stream, capabilities, enforcement, credential, consumption, secrets, timing, cancellationToken)
                     .GetAsyncEnumerator(cancellationToken);
             }
             catch (Exception error) { failure = error; throw; }
@@ -326,6 +378,20 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
             }
         }
     }
+
+    /// <summary>Sends a Responses request and returns its response, whose content is the SSE body.</summary>
+    protected virtual Task<HttpResponseMessage> SendResponsesAsync(HttpRequestMessage request, JsonObject payload,
+        LlmConnection connection, LlmChatRequest chat, CancellationToken cancellationToken) =>
+        Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+    /// <summary>An account-usage reading carried by a stream event, or null.</summary>
+    protected virtual LlmAccountUsageSnapshot? ObserveStreamUsage(string? type, JsonElement root) => null;
+
+    /// <summary>The provider's current model-list version carried by a response, or null.</summary>
+    protected virtual string? ObserveModelListVersion(HttpResponseMessage response) => null;
+
+    /// <summary>The provider's current model-list version carried by a stream event, or null.</summary>
+    protected virtual string? ObserveModelListVersion(string? type, JsonElement root) => null;
 
     /// <summary>How long the stream may stay silent before the step fails, and the provider code of that failure, or null
     /// for no limit. Default null.</summary>
@@ -373,15 +439,17 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
     private async IAsyncEnumerable<LlmStreamEvent> ReadResponseBodyAsync(LlmConnection connection, LlmChatRequest request,
         HttpResponseMessage response, Stream? stream, LlmProviderCapabilities capabilities, LlmStructuredOutputEnforcement? enforcement,
         LlmCredential? credential, SdkHttpConsumption.Operation consumption,
-        IReadOnlyList<string> secrets, [EnumeratorCancellation] CancellationToken cancellationToken)
+        IReadOnlyList<string> secrets, RequestTelemetry? timing, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         if ((capabilities.SupportsStreaming == InferenceSupport.Unsupported))
         {
             string body = await SdkHttpConsumption.ReadAsStringAsync(response.Content, cancellationToken);
+            TelemetryStamp received = timing?.NeedsContent == true ? TelemetryStamp.Capture() : default;
             foreach (LlmStreamEvent completeEvent in await ReadCompleteResponseAsync(
                          body, response, request, enforcement, credential, connection, (capabilities.SupportsReasoningText != InferenceSupport.Unsupported),
                          secrets, cancellationToken).ConfigureAwait(false))
             {
+                timing?.Observe(completeEvent, received);
                 yield return consumption.Publish<LlmStreamEvent>(completeEvent);
             }
 
@@ -400,6 +468,7 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
 
         await foreach (string data in ReadResponseDataAsync(stream!, response, StreamIdle(connection, request.ModelId), cancellationToken))
         {
+            TelemetryStamp received = timing?.NeedsContent == true ? TelemetryStamp.Capture() : default;
             if (data == "[DONE]")
             {
                 continue;
@@ -428,7 +497,15 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                     observedModel = ObservedModel.Read(modelResponse, "model", Transport, connection,
                         credential, response.RequestMessage, observedModel, secrets);
                 if (ObserveStreamEvent(type, root, response) is { } eventFailure) throw eventFailure;
-                foreach (LlmStreamEvent observed in hosted.Observe(root)) yield return consumption.Publish(observed);
+                if (ObserveStreamUsage(type, root) is { } usage)
+                    yield return consumption.Publish<LlmStreamEvent>(new AccountUsageObservedEvent(usage));
+                if (ObserveModelListVersion(type, root) is { } version)
+                    yield return consumption.Publish<LlmStreamEvent>(new ModelListVersionObservedEvent(version));
+                foreach (LlmStreamEvent observed in hosted.Observe(root))
+                {
+                    timing?.Observe(observed, received);
+                    yield return consumption.Publish(observed);
+                }
                 switch (type)
                 {
                     case "response.text.delta":
@@ -438,6 +515,7 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                             if (delta.Length > 0)
                             {
                                 text.Append(delta);
+                                timing?.Content(received);
                                 yield return consumption.Publish<LlmStreamEvent>(new LlmTextDeltaEvent(delta));
                             }
 
@@ -446,10 +524,12 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
 
                     case "response.reasoning_summary_text.delta":
                     case "response.reasoning_text.delta":
-                        if ((capabilities.SupportsReasoningText != InferenceSupport.Unsupported) && LlmJson.GetString(root, "delta") is { Length: > 0 } reasoning)
+                        if (LlmJson.GetString(root, "delta") is { Length: > 0 } reasoning)
                         {
-                            yield return consumption.Publish<LlmStreamEvent>(new LlmReasoningDeltaEvent(reasoning,
-                                type == "response.reasoning_summary_text.delta"));
+                            timing?.Content(received);
+                            if (capabilities.SupportsReasoningText != InferenceSupport.Unsupported)
+                                yield return consumption.Publish<LlmStreamEvent>(new LlmReasoningDeltaEvent(reasoning,
+                                    type == "response.reasoning_summary_text.delta"));
                         }
                         break;
                     case "response.refusal.delta":
@@ -465,16 +545,24 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                         }
 
                     case "response.output_item.added":
+                        if (root.TryGetProperty("item", out JsonElement addedItem)
+                            && LlmJson.GetString(addedItem, "type") == "function_call"
+                            && (LlmJson.GetString(addedItem, "name") is { Length: > 0 }
+                                || LlmJson.GetString(addedItem, "arguments") is { Length: > 0 }))
+                            timing?.Content(received);
                         foreach (LlmStreamEvent toolEvent in toolCallStream.ObserveAdded(root))
                         {
+                            timing?.Observe(toolEvent, received);
                             yield return consumption.Publish<LlmStreamEvent>(toolEvent);
                         }
 
                         break;
 
                     case "response.function_call_arguments.delta":
+                        if (LlmJson.GetString(root, "delta") is { Length: > 0 }) timing?.Content(received);
                         foreach (LlmStreamEvent toolEvent in toolCallStream.ObserveArgumentsDelta(root))
                         {
+                            timing?.Observe(toolEvent, received);
                             yield return consumption.Publish<LlmStreamEvent>(toolEvent);
                         }
 
@@ -488,6 +576,7 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                         }
                         foreach (LlmStreamEvent toolEvent in toolCallStream.ObserveDone(root))
                         {
+                            timing?.Observe(toolEvent, received);
                             yield return consumption.Publish<LlmStreamEvent>(toolEvent);
                         }
 
@@ -513,14 +602,19 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                                 request.ModelId,
                                 observedModel,
                                 secrets);
+                            if (result.Text.Length > 0) timing?.Content(received);
                             foreach (LlmStreamEvent toolEvent in toolCallStream.CompleteMissing(result.ToolCalls,
                                          emitMissingArguments: false))
                             {
+                                timing?.Observe(toolEvent, received);
                                 yield return consumption.Publish<LlmStreamEvent>(toolEvent);
                             }
 
                             foreach (LlmStreamEvent toolEvent in await hosted.CompleteAsync(root, cancellationToken).ConfigureAwait(false))
+                            {
+                                timing?.Observe(toolEvent, received);
                                 yield return consumption.Publish(toolEvent);
+                            }
                             result = hosted.Decorate(result);
 
                             completed = true;
@@ -867,6 +961,9 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
         target["output"] = new JsonArray([.. completedOutput.Values.Select(item => JsonNode.Parse(item.GetRawText()))]);
         return JsonElement.Parse(node.ToJsonString());
     }
+
+    /// <summary>Transient adapter-owned authority redacted alongside ordinary credentials and request headers.</summary>
+    protected virtual IEnumerable<string> AdditionalProtectedValues(LlmConnection connection) => [];
 
     protected virtual void ApplyRequestHeaders(
         HttpRequestMessage message, LlmConnection connection, LlmChatRequest request) =>

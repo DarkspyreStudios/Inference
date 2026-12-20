@@ -2,8 +2,8 @@
 
 The Avalonia setup editor for Darkspyre.Inference providers. `InferenceSettingsEditor` shows a provider's settings
 object through its settings manager: its fields, validation, status, sign-in panels and setup actions.
-`ConnectionTabs` shows an existing connection on a Connection tab and a Model tab. The host decides where the editor
-appears.
+Set `UseEditForm` and the editor shows a saved connection's `InferenceSettings.EditForm` as one form in place of the
+guided steps. The host decides where the editor appears.
 
 ## Install
 
@@ -15,7 +15,8 @@ dotnet add package Darkspyre.Inference.UI.Settings.Avalonia --prerelease
 
 The package needs no registration. The host creates the settings manager with the owning Connect or Tensor factory,
 opens the settings with the manager's `OpenAsync`, and implements `IAvaloniaSettingsInteractionHost`, which adds the
-window's clipboard to the shared interaction host.
+window's clipboard and a layered sheet (`ShowSheetAsync`) to the shared interaction host. The models table's Advanced
+panel appears in that sheet.
 
 ## Example
 

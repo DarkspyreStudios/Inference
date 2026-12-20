@@ -29,8 +29,36 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         string connectionId,
         LlmConnection connection,
         LlmAgentSessionOptions options,
+        LiveConnection live,
         CancellationToken cancellationToken = default) =>
-        OpenConversationAsync(connectionId, connection, options, resumeThreadId: null, cancellationToken);
+        OpenConversationAsync(connectionId, connection, options, live, resumeThreadId: null, cancellationToken);
+
+    /// <summary>The Claude CLI agent passes the session's reasoning effort to the CLI when its model reports effort
+    /// support, and sends reasoning summaries on every turn; it sends no other request setting.</summary>
+    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
+    {
+        List<LlmRequestSetting> settings = [.. LlmRequestSettingNames.Required.Select(name => new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent))];
+        LlmProviderCapabilities capabilities = ClaudeCliLlmClient.ResolveCapabilities(connection, modelId);
+        if (ClaudeCliLlmClient.MapReasoning(connection, modelId, LlmReasoningLevel.Medium) is not null)
+        {
+            settings.Add(new(LlmRequestSettingNames.ReasoningEffort, null,
+                LlmRequestSettingSource.VariesWithRequest, "reasoning level"));
+        }
+
+        LlmRequestSettingSource summariesSource = LlmRequestSettingSource.ClientDefault;
+        if (connection.ModelCapabilityOverrides.TryGetValue(modelId, out var modelOverrides) && modelOverrides.SupportsReasoningText is not null)
+        {
+            summariesSource = LlmRequestSettingSource.Model;
+        }
+        else if (connection.CapabilityOverrides is { } connectionOverrides && connectionOverrides.SupportsReasoningText is not null)
+        {
+            summariesSource = LlmRequestSettingSource.Connection;
+        }
+
+        settings.Add(new(LlmRequestSettingNames.ReasoningSummaries,
+            capabilities.SupportsReasoningText != InferenceSupport.Unsupported ? "on" : "off", summariesSource));
+        return settings;
+    }
 
     /// <summary>
     /// Continues the conversation <paramref name="threadId"/> names. When the CLI saved that session for the working
@@ -42,6 +70,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         string connectionId,
         LlmConnection connection,
         string threadId,
+        LiveConnection live,
         LlmAgentResumeOptions? options = null,
         CancellationToken cancellationToken = default)
     {
@@ -63,13 +92,14 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             SkillFolders = options.SkillFolders,
             FallbackModelIds = options.FallbackModelIds,
             ResourceOutputRetentionBytes = options.ResourceOutputRetentionBytes
-        }, threadId, cancellationToken);
+        }, live, threadId, cancellationToken);
     }
 
     private async Task<ILlmAgentSession> OpenConversationAsync(
         string connectionId,
         LlmConnection connection,
         LlmAgentSessionOptions options,
+        LiveConnection live,
         string? resumeThreadId,
         CancellationToken cancellationToken)
     {
@@ -87,7 +117,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         options = AgentAbilityTools.Apply(options);
         LlmAgentContext history = options.Context is null ? new()
             : ManagedAgentContext.WithoutContinuationState(options.Context, supportsResources: true).Context;
-        var conversation = new ClaudeConversation(this, connectionId, connection, options, workingDirectory, ephemeral, history,
+        var conversation = new ClaudeConversation(this, connectionId, connection, live, options, workingDirectory, ephemeral, history,
             resumeThreadId);
         await conversation.OpenAsync(cancellationToken);
         return conversation;
@@ -119,7 +149,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
     /// is <paramref name="identity"/>'s id, resumed with <c>--resume</c> when Resume is set, or a new id when null.
     /// </summary>
     [SuppressMessage("Design", "CA1031", Justification = "Failed opening preserves both the original failure and a genuine retirement failure.")]
-    private async Task<ClaudeAgentSession> OpenInnerAsync(string connectionId, LlmConnection connection,
+    private async Task<ClaudeAgentSession> OpenInnerAsync(string connectionId, LlmConnection connection, LiveConnection live,
         LlmAgentSessionOptions options, string workingDirectory, bool ephemeral, LlmAgentContext opening,
         (string Id, bool Resume)? identity, Action<LlmAgentEvent> record, Action<string, bool> steerSettled,
         Func<CancellationToken, ValueTask<bool>> beforeResults,
@@ -178,12 +208,11 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             names,
             options.ToolHandler,
             options.ToolHandling == LlmAgentToolHandling.ReturnRequests,
-            ClaudeNativeAgent.Capabilities.RichContentSupported.For(connection, null),
-            ClaudeNativeAgent.Capabilities.RichContentSupported.For(connection, modelId),
             openingContext,
             resourceAccess,
             resourceScope,
             connection,
+            live,
             record,
             steerSettled,
             beforeResults,
@@ -298,6 +327,9 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         // The last model acknowledged by the CLI; _route guards reads and changes.
         private string? _selectedModelId;
         private LlmConnection _connection;
+        private JsonElement? _initialization;
+        // Resolves the connection as it now is; each turn refreshes _connection from it before its capability decisions.
+        private readonly LiveConnection _live;
         private readonly ClaudeRateLimitLog _rateLimits;
         private readonly ILogger _logger;
         private readonly HashSet<string> _accountedCalls = new(StringComparer.Ordinal);
@@ -356,12 +388,11 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             LlmToolNames names,
             LlmAgentToolHandler? toolHandler,
             bool returnRequests,
-            LlmRichContentSupported richRoute,
-            LlmRichContentSupported richContent,
             (LlmAgentContext? Context, int Omitted) opening,
             IInferenceResourceAccess? resourceAccess,
             InferenceResourceSelectionVersion? resourceScope,
             LlmConnection connection,
+            LiveConnection live,
             Action<LlmAgentEvent> record,
             Action<string, bool> steerSettled,
             Func<CancellationToken, ValueTask<bool>> beforeResults,
@@ -382,10 +413,16 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             SessionId = sessionId;
             _selectedModelId = initialModelId;
             _connection = connection;
-            // The agent lane's tool-output support is after the connection's overrides, and after the model's too.
-            _bridge = new McpToolBridge(McpServerName, tools, names, toolHandler, richRoute, richContent,
-                () => _connection, () => _resourceAccess, resourceScope);
+            _live = live;
+            // Each tool call resolves support from the connection and model used by the current turn.
+            _bridge = new McpToolBridge(McpServerName, tools, names, toolHandler,
+                ClaudeNativeAgent.Capabilities.RichContentSupported.For, () => _connection,
+                () => { lock (_route) return _selectedModelId; }, () => _resourceAccess, resourceScope);
         }
+
+        private IReadOnlyList<string> _openingSteers = [];
+
+        internal void SetOpeningSteers(IReadOnlyList<string> steerIds) => _openingSteers = steerIds;
 
         public string ThreadId { get; }
 
@@ -489,10 +526,17 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
 
             JsonElement initialization = await SendControlRequestAsync(request, cancellationToken);
             if (initialization.ValueKind == JsonValueKind.Object && initialization.TryGetProperty("models", out _))
-                _connection = _connection with { Catalog = ClaudeCliModelCatalog.Project(initialization, _connection.Catalog) };
+            {
+                _initialization = initialization.Clone();
+                _connection = WithCliCatalog(_connection);
+            }
             await SetThinkingDisplayAsync(requestReasoningText, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
         }
+
+        private LlmConnection WithCliCatalog(LlmConnection connection) => _initialization is { } initialization
+            ? connection with { Catalog = ClaudeCliModelCatalog.Project(initialization, connection.Catalog) }
+            : connection;
 
         public IAsyncEnumerable<LlmAgentEvent> RunTurnAsync(
             LlmAgentTurnRequest request, CancellationToken cancellationToken = default) =>
@@ -504,6 +548,8 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         {
             ArgumentNullException.ThrowIfNull(request);
             request = ClientTools.Snapshot(request);
+            // The CLI keeps its own thread, so the turn context goes with the input.
+            request = request with { Input = ManagedAgentSession.SentInput(request.Input, request.TurnContext), TurnContext = [] };
             _ = SerializeInput(request.Input, []);
             if (!_turnGate.Wait(0, cancellationToken))
             {
@@ -522,6 +568,8 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     yield return new LlmAgentTurnCompletedEvent(ThreadId, emptyTurnId, LlmAgentCompletionReason.Completed, null);
                     yield break;
                 }
+                // The turn is one native request: combine its live catalog with the CLI's initialization models.
+                _connection = WithCliCatalog(await _live(cancellationToken));
                 string? selectedModelId;
                 lock (_route) { selectedModelId = _selectedModelId; }
                 LlmProviderCapabilities capabilities = ClaudeCliLlmClient.ResolveCapabilities(
@@ -565,6 +613,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     if (_failure is { } failure) { throw failure; }
                     _written.Add(turn);
                 }
+                turn.Timing = request.TurnTelemetry?.Begin();
                 await WriteJsonLineAsync(
                     new JsonObject
                     {
@@ -578,8 +627,12 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                         },
                         ["parent_tool_use_id"] = null
                     },
-                    cancellationToken);
+                    cancellationToken, turn.Timing);
                 _openingContext = null;
+                IReadOnlyList<string> openingSteers = _openingSteers;
+                _openingSteers = [];
+                foreach (string steerId in openingSteers)
+                    yield return new LlmAgentSteerTakenEvent(ThreadId, turnId, steerId);
 
                 // The reader routes this turn's events here once the CLI echoes the message back.
                 await foreach (LlmAgentEvent item in turn.Events.Reader.ReadAllAsync(cancellationToken))
@@ -682,31 +735,28 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             }
         }
 
-        public Task SteerAsync(
-            string turnId,
-            IReadOnlyList<LlmAgentContent> input,
-            IReadOnlyList<LlmMessageAttachment> attachments,
-            CancellationToken cancellationToken = default) =>
-            SteerAsync(turnId, Guid.NewGuid().ToString(), input, attachments, cancellationToken);
-
         /// <summary>
         /// Writes <paramref name="input"/> and <paramref name="attachments"/> as a user message with
         /// <c>priority: "next"</c>, keyed by <paramref name="steerId"/>. The CLI takes it into the running turn at the
         /// next model step, or starts its own turn for it once the running one ends; either way its output stays in the
         /// host turn. The steer does not wait for the turn gate, and its echo never starts a host turn.
         /// </summary>
-        internal async Task SteerAsync(
+        public async Task SteerAsync(
             string turnId,
             string steerId,
             IReadOnlyList<LlmAgentContent> input,
+            IReadOnlyList<LlmAgentContent> turnContext,
             IReadOnlyList<LlmMessageAttachment> attachments,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken = default)
         {
             using LlmOperationLifetime.Lease operation = _lifetime.Enter(cancellationToken);
             cancellationToken = operation.Token;
             ArgumentNullException.ThrowIfNull(input);
+            ArgumentNullException.ThrowIfNull(turnContext);
             ArgumentNullException.ThrowIfNull(attachments);
             if (input.Count == 0) throw new ArgumentException("Steering requires input.", nameof(input));
+            // The CLI keeps its own thread, so the turn context goes with the input.
+            input = ManagedAgentSession.SentInput(input, turnContext);
             string? steerModelId;
             lock (_route) { steerModelId = _selectedModelId; }
             // The steer's attachments take the turn path's normalization, reference validation and resource inlining.
@@ -723,34 +773,26 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 if (_failure is { } failure) { throw failure; }
                 // A turn written and not yet echoed takes the steer too: the CLI queues it behind the turn's input.
                 HostTurn? turn = _host?.Id == turnId ? _host : _written.FirstOrDefault(candidate => candidate.Id == turnId);
-                if (turn is null || turn.Interrupted || turn.Abandoned)
-                    throw new ArgumentException("The requested turn is not active.", nameof(turnId));
+                if (turn is null || turn.Interrupted || turn.Abandoned || turn.Suspended)
+                    throw new LlmSteerNotAdmittedException("The requested turn is not active.");
                 _steers.Add(steerId, turn);
             }
-            try
-            {
-                await WriteJsonLineAsync(
-                    new JsonObject
+            await WriteJsonLineAsync(
+                new JsonObject
+                {
+                    ["type"] = "user",
+                    ["session_id"] = string.Empty,
+                    ["uuid"] = steerId,
+                    ["priority"] = "next",
+                    ["origin"] = new JsonObject { ["kind"] = "human" },
+                    ["message"] = new JsonObject
                     {
-                        ["type"] = "user",
-                        ["session_id"] = string.Empty,
-                        ["uuid"] = steerId,
-                        ["priority"] = "next",
-                        ["origin"] = new JsonObject { ["kind"] = "human" },
-                        ["message"] = new JsonObject
-                        {
-                            ["role"] = "user",
-                            ["content"] = content
-                        },
-                        ["parent_tool_use_id"] = null
+                        ["role"] = "user",
+                        ["content"] = content
                     },
-                    cancellationToken);
-            }
-            catch
-            {
-                lock (_route) { _steers.Remove(steerId); }
-                throw;
-            }
+                    ["parent_tool_use_id"] = null
+                },
+                cancellationToken);
         }
 
         public async Task InterruptAsync(
@@ -836,6 +878,36 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         {
             lock (_route) { _disposed = true; }
             return new(_lifetime.RetireAsync(RetireSessionAsync));
+        }
+
+        public Task TerminateAsync(CancellationToken cancellationToken = default)
+        {
+            lock (_route) { _disposed = true; }
+            return _lifetime.TerminateAsync(TerminateSessionAsync);
+        }
+
+        // Ends the CLI first, then releases without awaiting the reader or the tool calls still running; their results
+        // are lost.
+        [SuppressMessage("Design", "CA1031", Justification = "Termination runs every stage and preserves its failures for the caller.")]
+        private async Task TerminateSessionAsync()
+        {
+            // The kill reaches the CLI even while a release is under way, and reports its actual exit. A release disposes
+            // _readerStop only after the reader has ended.
+            var failures = new List<Exception>();
+            try { await _readerStop.CancelAsync(); }
+            catch (ObjectDisposedException) { /* The release already awaited the reader to its end. */ }
+            catch (Exception error) { failures.Add(error); }
+            try { await _process.KillAsync(); }
+            catch (Exception error) { failures.Add(error); }
+            try { await _process.DisposeAsync(); }
+            catch (Exception error) { failures.Add(error); }
+            _resources.Dispose();
+            _sessionEvents.Writer.TryComplete();
+            _resourceAccess = null;
+            _openingContext = null;
+            _bridge.Dispose();
+            if (failures.Count == 1) ExceptionDispatchInfo.Throw(failures[0]);
+            if (failures.Count > 1) throw new AggregateException("The Claude CLI session did not terminate cleanly.", failures);
         }
 
         [SuppressMessage("Design", "CA1031", Justification = "Retirement drains every owned stage and preserves its failures for all disposal callers.")]
@@ -1065,6 +1137,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             Emit(new LlmAgentTurnCompletedEvent(ThreadId, host.Id, LlmAgentCompletionReason.ToolRequests, null));
             lock (_route)
             {
+                RetireSteers(host);
                 host.Events.Writer.TryComplete();
                 if (_host == host) _host = null;
                 _activeTurnId = null;
@@ -1130,6 +1203,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     lock (_route)
                     {
                         host.Suspended = true;
+                        RetireSteers(host);
                         host.Events.Writer.TryComplete();
                     }
                     return;
@@ -1396,13 +1470,14 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 cancellationToken);
         }
 
-        private async Task WriteJsonLineAsync(JsonNode value, CancellationToken cancellationToken)
+        private async Task WriteJsonLineAsync(JsonNode value, CancellationToken cancellationToken, RequestTelemetry? timing = null)
         {
             string line = value.ToJsonString();
             await _writeLock.WaitAsync(cancellationToken);
             try
             {
                 await _process.WriteLineAsync(line, cancellationToken);
+                timing?.Sent();
                 cancellationToken.ThrowIfCancellationRequested();
             }
             finally
@@ -1423,7 +1498,10 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             {
                 while (await _process.ReadLineAsync(cancellationToken) is { } line)
                 {
-                    await RouteAsync(line, cancellationToken);
+                    HostTurn? turn;
+                    lock (_route) { turn = _host ?? _written.FirstOrDefault(); }
+                    RequestReceipt? received = turn?.Timing?.CaptureLine();
+                    await RouteAsync(line, received, cancellationToken);
                 }
                 ClaudeCliProcessResult result = await _process.WaitForExitAsync(cancellationToken);
                 failure = new LlmProviderException(
@@ -1442,7 +1520,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             Fail(failure);
         }
 
-        private async Task RouteAsync(string line, CancellationToken cancellationToken)
+        private async Task RouteAsync(string line, RequestReceipt? received, CancellationToken cancellationToken)
         {
             JsonDocument document;
             try
@@ -1483,9 +1561,19 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                     case "assistant":
                         {
                             TurnTarget target = EnsureTarget();
+                            if (ClaudeCliEnvironment.SignInRejected(root))
+                            {
+                                lock (_route) target.SignInRejected = true;
+                            }
+                            if (target is HostTurn { Timing: { NeedsContent: true } timing }
+                                && OptionalString(root, "error") is null
+                                && root.TryGetProperty("message", out JsonElement message)
+                                && message.TryGetProperty("content", out JsonElement content) && content.ValueKind == JsonValueKind.Array
+                                && content.EnumerateArray().Any(IsGeneratedBlock))
+                                timing.ContentAt(received);
                             foreach (LlmAgentEvent item in MapAssistantMessage(root, target.Id, target.Completed))
                             {
-                                Emit(item);
+                                Emit(target is HostTurn host && host.Timing is { } itemTiming ? itemTiming.Generated(item, received) : item);
                             }
                             break;
                         }
@@ -1513,9 +1601,20 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                                     observation.Cumulative, target.Totals(observation.Cumulative))
                                 { ModelId = target.ModelId });
                             }
+                            if (target is HostTurn { Timing: { } timing } && root.TryGetProperty("event", out JsonElement generated))
+                            {
+                                string? kind = OptionalString(generated, "type");
+                                if (kind == "content_block_start" && generated.TryGetProperty("content_block", out JsonElement block)
+                                    && IsGeneratedBlock(block))
+                                    timing.ContentAt(received);
+                                else if (kind == "content_block_delta" && generated.TryGetProperty("delta", out JsonElement delta)
+                                    && OptionalString(delta, "type") == "thinking_delta"
+                                    && OptionalString(delta, "thinking") is { Length: > 0 })
+                                    timing.ContentAt(received);
+                            }
                             foreach (LlmAgentEvent item in MapStreamEvent(root, target.Id, target.ReasoningText))
                             {
-                                Emit(item);
+                                Emit(target is HostTurn host && host.Timing is { } requestTiming ? requestTiming.Generated(item, received) : item);
                             }
                             break;
                         }
@@ -1534,6 +1633,11 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 }
             }
         }
+
+        private static bool IsGeneratedBlock(JsonElement block) => block.ValueKind == JsonValueKind.Object
+            && (OptionalString(block, "type") == "tool_use"
+                || OptionalString(block, "type") == "text" && OptionalString(block, "text") is { Length: > 0 }
+                || OptionalString(block, "type") == "thinking" && OptionalString(block, "thinking") is { Length: > 0 });
 
         private void CompleteControlRequest(JsonElement root)
         {
@@ -1656,7 +1760,9 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             {
                 Emit(new LlmAgentMessageCompletedEvent(ThreadId, target.Id, $"result-{target.Id}", text));
             }
-            bool continues = target is HostTurn waiting && WaitsForSteer(waiting, root);
+            bool rejected = target is HostTurn rejectedHost
+                && (rejectedHost.SignInRejected || ClaudeCliEnvironment.SignInRejected(root));
+            bool continues = !rejected && target is HostTurn waiting && WaitsForSteer(waiting, root);
             string subtype = OptionalString(root, "subtype") ?? string.Empty;
             string? stopReason = OptionalString(root, "stop_reason") ?? OptionalString(root, "terminal_reason");
             int queuedTurns = OptionalInt32(root, "queued_turn_count") ?? 0;
@@ -1666,6 +1772,20 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 // A steer arrived as the model finished. The CLI starts the steer's own turn next, and its output
                 // continues this host turn, so the steer's reply reaches the same conversation.
                 target.Continue(usage);
+                return;
+            }
+            if (rejected)
+            {
+                LlmProviderException failure = ClaudeCliEnvironment.SignInRejectedFailure(
+                    ClaudeCliConfiguration.ErrorDetail(root, LlmCredential.Parse(_connection.Credential)), usage);
+                lock (_route)
+                {
+                    HostTurn host = (HostTurn)target;
+                    RetireSteers(host);
+                    host.Events.Writer.TryComplete(failure);
+                    _host = null;
+                    _activeTurnId = null;
+                }
                 return;
             }
             LlmAgentCompletionReason reason = subtype.Contains("interrupt", StringComparison.OrdinalIgnoreCase)
@@ -1692,6 +1812,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             {
                 if (target is HostTurn host)
                 {
+                    RetireSteers(host);
                     host.Events.Writer.TryComplete();
                     _host = null;
                 }
@@ -1722,6 +1843,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
                 waiters = [.. _controlWaiters.Values];
                 calls = [.. _toolCalls];
                 _written.Clear();
+                _steers.Clear();
                 _host = null;
                 _provider = null;
             }
@@ -1784,6 +1906,13 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             }
         }
 
+        // The caller holds _route. Once a host turn's event stream closes, no later lifecycle can reach its observer.
+        private void RetireSteers(HostTurn turn)
+        {
+            foreach (string id in _steers.Where(entry => entry.Value == turn).Select(entry => entry.Key).ToArray())
+                _steers.Remove(id);
+        }
+
         /// <summary>
         /// Follows a steer's <c>command_lifecycle</c>, keyed by its uuid. <c>started</c> means the CLI took it into the
         /// running turn or began a turn for it; <c>cancelled</c>, <c>discarded</c> or <c>refused</c> before that means
@@ -1801,6 +1930,7 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
             }
             bool started = state == "started";
             _steerSettled(steerId, started);
+            if (started) turn.Events.Writer.TryWrite(new LlmAgentSteerTakenEvent(ThreadId, turn.Id, steerId));
             if (!started && !turn.Interrupted && !turn.Abandoned)
                 Emit(new LlmAgentWarningEvent(ThreadId, turn.Id, $"Claude CLI did not deliver the steering message (state '{state}')."));
         }
@@ -1830,6 +1960,8 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
 
             public bool ReasoningText { get; } = reasoningText;
 
+            public bool SignInRejected { get; set; }
+
             /// <summary>The usage request id of the CLI turn now running inside this turn.</summary>
             public string UsageId => _parts == 0 ? $"usage-{Id}" : $"usage-{Id}-{_parts}";
 
@@ -1854,6 +1986,8 @@ internal sealed partial class ClaudeAgentClient(IClaudeCliSessionProcessFactory 
         {
             public Channel<LlmAgentEvent> Events { get; } = Channel.CreateUnbounded<LlmAgentEvent>(
                 new UnboundedChannelOptions { SingleReader = true });
+
+            public RequestTelemetry? Timing { get; set; }
 
             public bool InterruptOnStart { get; set; }
 

@@ -41,6 +41,7 @@ internal sealed class SetupEditorInputState
 
     public static IEnumerable<SetupField> Fields(InferenceSettings settings) =>
         settings.Steps.SelectMany(step => step.Sections).SelectMany(section => section.Fields).SelectMany(Flatten)
+            .Concat(settings.EditForm?.Blocks.SelectMany(block => block.Groups).SelectMany(group => group.Section.Fields).SelectMany(Flatten) ?? [])
             .Concat(settings.Interaction is SetupBrowserAuthorization browser ? [browser.Callback] : []);
 
     public static IEnumerable<SetupField> Flatten(SetupField field)

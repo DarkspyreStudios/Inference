@@ -225,6 +225,7 @@ internal sealed class ClaudeCliLlmClient(
         ClaudeCliProcessResult? processResult = null;
         LlmProviderException? parseException = null;
         bool emittedText = false;
+        bool signInRejected = false;
         var usage = new ClaudeStreamUsage((capabilities.SupportsUsageDeltas != InferenceSupport.Unsupported));
         await foreach (ClaudeCliProcessEvent processEvent in InvokeClaudeStreamingAsync(
                            executable,
@@ -253,6 +254,7 @@ internal sealed class ClaudeCliLlmClient(
             try
             {
                 using JsonDocument document = JsonDocument.Parse(outputLine.Line);
+                signInRejected |= ClaudeCliEnvironment.SignInRejected(document.RootElement);
                 observedModel = ReadObservedModel(document.RootElement, connection, credential) ?? observedModel;
                 accountObservation = null;
                 if (LlmJson.GetString(document.RootElement, "type") == "rate_limit_event"
@@ -297,6 +299,7 @@ internal sealed class ClaudeCliLlmClient(
             }
         }
 
+        if (terminal is not null && signInRejected) terminal = terminal with { SignInRejected = true };
         if (processResult is null)
         {
             throw new LlmProviderException(
@@ -306,7 +309,7 @@ internal sealed class ClaudeCliLlmClient(
         }
         if (processResult.ExitCode != 0 || processResult.StandardInputError is not null)
         {
-            throw CreateClaudeExitException(processResult, credential, terminal);
+            throw CreateClaudeExitException(processResult, credential, terminal, signInRejected);
         }
         if (parseException is not null)
         {
@@ -408,6 +411,10 @@ internal sealed class ClaudeCliLlmClient(
                 "Claude CLI returned no terminal result event.",
                 Transport,
                 providerCode: "claude_cli_invalid_response");
+        }
+        if (terminal.SignInRejected)
+        {
+            throw ClaudeCliEnvironment.SignInRejectedFailure(terminal.ErrorDetail, terminal.Usage);
         }
         if (terminal.IsError)
         {
@@ -511,7 +518,7 @@ internal sealed class ClaudeCliLlmClient(
         }
     }
 
-    public override async Task<IReadOnlyList<LlmModel>> ListModelsAsync(
+    public override async Task<LlmModelListing> ListModelsAsync(
         LlmConnection connection,
         CancellationToken cancellationToken = default)
     {
@@ -589,7 +596,7 @@ internal sealed class ClaudeCliLlmClient(
             }
         }
 
-        return consumption.Publish<IReadOnlyList<LlmModel>>([.. models.OrderBy(model => model.DisplayName, StringComparer.OrdinalIgnoreCase)]);
+        return consumption.Publish(new LlmModelListing([.. models.OrderBy(model => model.DisplayName, StringComparer.OrdinalIgnoreCase)], false, []));
     }
 
     private static long? PositiveLong(JsonElement model, string property) =>
@@ -781,7 +788,8 @@ internal sealed class ClaudeCliLlmClient(
                 LlmJson.GetString(root, "terminal_reason"),
                 LlmJson.GetString(root, "session_id"),
                 usage,
-                isError ? ClaudeCliConfiguration.ErrorDetail(root, credential) : string.Empty),
+                isError ? ClaudeCliConfiguration.ErrorDetail(root, credential) : string.Empty,
+                ClaudeCliEnvironment.SignInRejected(root)),
             "Claude CLI response received; validating output…");
     }
 
@@ -882,15 +890,17 @@ internal sealed class ClaudeCliLlmClient(
     }
 
     private static LlmProviderException CreateClaudeExitException(ClaudeCliProcessResult result, LlmCredential? credential,
-        ClaudeTerminalResult? terminal = null)
+        ClaudeTerminalResult? terminal = null, bool signInRejected = false)
     {
         string detail = terminal?.IsError == true ? terminal.ErrorDetail : string.Empty;
+        signInRejected |= terminal?.SignInRejected == true;
         if (terminal is null && !string.IsNullOrWhiteSpace(result.StandardOutput))
         {
             try
             {
                 using JsonDocument document = JsonDocument.Parse(result.StandardOutput);
                 JsonElement root = document.RootElement;
+                signInRejected |= ClaudeCliEnvironment.SignInRejected(root);
                 if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("is_error", out JsonElement error)
                     && error.ValueKind == JsonValueKind.True)
                     detail = ClaudeCliConfiguration.ErrorDetail(root, credential);
@@ -904,6 +914,7 @@ internal sealed class ClaudeCliLlmClient(
         if (!string.IsNullOrWhiteSpace(result.StandardError))
             detail += " " + SecretRedactor.Sanitize("CLI error output: " + result.StandardError, credential)
                 .ReplaceLineEndings(" ").Trim();
+        if (signInRejected) return ClaudeCliEnvironment.SignInRejectedFailure(detail, terminal?.Usage);
         string inputFailure = result.StandardInputError is null
             ? string.Empty
             : $" {SecretRedactor.Sanitize(result.StandardInputError, credential)}";
@@ -929,7 +940,8 @@ internal sealed class ClaudeCliLlmClient(
         string? TerminalReason,
         string? SessionId,
         LlmUsage? Usage,
-        string ErrorDetail);
+        string ErrorDetail,
+        bool SignInRejected);
 
     private sealed record ParsedClaudeLine(
         string? TextDelta,

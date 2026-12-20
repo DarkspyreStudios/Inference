@@ -1,5 +1,6 @@
 using Darkspyre.Inference.Common;
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -35,6 +36,84 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
         new(error => LlmContextOverflow.Anthropic(error.Type, error.Message));
 
     public override LlmProviderDefinition ProviderDefinition => AnthropicDefinition.Value;
+
+    /// <summary>Reports the settings the payload builds for the model's turns, deciding each from what
+    /// <see cref="AnthropicModelProfiles.Fields"/> actually returns for the effective profile at each offered reasoning
+    /// level and at no level: a budget raises max_tokens, an effort level adds an effort, and a profile whose levels all
+    /// map to none sends no budget and keeps the output cap at the client default. An empty level list is unconstrained
+    /// rather than none, so one positive level is probed as well.</summary>
+    public override IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
+    {
+        List<LlmRequestSetting> settings = [.. base.DescribeRequestSettings(connection, modelId)];
+        AnthropicModelProfile profile = AnthropicModelProfiles.Resolve(
+            ReasoningModelId(modelId),
+            ILlmCatalogCapabilities.EntryFor(connection, modelId))
+            with { ReasoningLevels = GetCapabilities(connection, modelId).ReasoningLevels };
+        LlmProviderCapabilities capabilities = GetCapabilities(connection, modelId);
+        // The payload writes temperature, top_p and top_k as normalization leaves them; a request the sampling check
+        // refuses at its mapped reasoning level carries nothing. No penalty is written, so those stay not sent.
+        string[] samplingNames = [LlmRequestSettingNames.Temperature, LlmRequestSettingNames.TopP, LlmRequestSettingNames.TopK];
+        foreach (string name in samplingNames)
+        {
+            if (LlmModelValueDescriptions.Describe(connection, modelId, name, capabilities,
+                normalized => SamplingCarried(normalized, profile)) is { } kept)
+            {
+                settings[settings.FindIndex(setting => setting.Name == name)] = kept;
+            }
+        }
+
+        bool requestReasoningText = capabilities.SupportsReasoningText != InferenceSupport.Unsupported;
+        bool budgetEmitted = false;
+        bool effortEmitted = false;
+        bool summariesEmitted = false;
+        List<LlmReasoningLevel?> offered = profile.ReasoningLevels.Select(level => (LlmReasoningLevel?)level).ToList();
+        if (offered.Count == 0)
+        {
+            // MapReasoning treats an empty level list as unconstrained and accepts any positive level, so the
+            // payload can send an effort or a budget the null probe alone would miss.
+            offered.Add(LlmReasoningLevel.High);
+        }
+        offered.Add(null);
+        foreach (LlmReasoningLevel? level in offered)
+        {
+            AnthropicReasoningFields fields = AnthropicModelProfiles.Fields(profile, level, DefaultMaxOutputTokens, requestReasoningText);
+            budgetEmitted |= fields.MaxTokens is not null;
+            effortEmitted |= fields.OutputConfig is not null;
+            summariesEmitted |= fields.Thinking is { } thinking && (string?)thinking["display"] == "summarized";
+        }
+
+        // A kept output cap replaces the client default as max_tokens; a thinking budget is still added to it.
+        LlmRequestSetting? keptMax = LlmModelValueDescriptions.Describe(
+            connection, modelId, LlmRequestSettingNames.MaxOutputTokens, capabilities);
+        int maxOutputIndex = settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.MaxOutputTokens);
+        if (budgetEmitted)
+        {
+            settings[settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.ThinkingBudget)] =
+                new(LlmRequestSettingNames.ThinkingBudget, null, LlmRequestSettingSource.VariesWithRequest, "reasoning level");
+            settings[maxOutputIndex] = new(LlmRequestSettingNames.MaxOutputTokens, keptMax?.Value,
+                LlmRequestSettingSource.VariesWithRequest,
+                keptMax is null ? "reasoning level" : "reasoning level adds its thinking budget to this value");
+        }
+        else
+        {
+            settings[maxOutputIndex] = keptMax ?? new(LlmRequestSettingNames.MaxOutputTokens,
+                DefaultMaxOutputTokens.ToString(CultureInfo.InvariantCulture), LlmRequestSettingSource.ClientDefault);
+        }
+
+        if (effortEmitted)
+        {
+            settings.Add(new(LlmRequestSettingNames.ReasoningEffort, null,
+                LlmRequestSettingSource.VariesWithRequest, "reasoning level"));
+        }
+
+        if (summariesEmitted)
+        {
+            settings.Add(new(LlmRequestSettingNames.ReasoningSummaries, "summarized",
+                LlmRequestSettingSource.VariesWithRequest, "sent when adaptive thinking is sent"));
+        }
+
+        return settings;
+    }
 
     protected override LlmProviderCapabilities DefaultCapabilities { get; } = new()
     {
@@ -122,18 +201,46 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
             ReasoningModelId(request.ModelId), ILlmCatalogCapabilities.EntryFor(connection, request.ModelId))
             with { ReasoningLevels = capabilities.ReasoningLevels };
         request = request with { ReasoningLevel = AnthropicModelProfiles.MapReasoning(profile, request.ReasoningLevel) };
-        // First-party post-4.6 models accept these defaults without offering controllable sampling.
-        LlmChatRequest samplingRequest = Transport == LlmTransport.AnthropicMessages
-            && profile.AllowsSampling == InferenceSupport.Unsupported
-                ? request with
-                {
-                    Temperature = request.Temperature == 1 ? null : request.Temperature,
-                    TopP = request.TopP is >= 0.99 ? null : request.TopP
-                }
-                : request;
-        AnthropicModelProfiles.ValidateSampling(samplingRequest, profile);
+        AnthropicModelProfiles.ValidateSampling(SamplingRequest(request, profile), profile);
         LlmStructuredOutputEnforcement? enforcement = AnthropicSchemas.Enforcement(request, capabilities);
         return (capabilities, enforcement);
+    }
+
+    /// <summary>First-party post-4.6 models accept the default temperature and top_p without offering controllable
+    /// sampling, so the sampling check treats those defaults as unset.</summary>
+    private LlmChatRequest SamplingRequest(LlmChatRequest request, AnthropicModelProfile profile) =>
+        Transport == LlmTransport.AnthropicMessages && profile.AllowsSampling == InferenceSupport.Unsupported
+            ? request with
+            {
+                Temperature = request.Temperature == 1 ? null : request.Temperature,
+                TopP = request.TopP is >= 0.99 ? null : request.TopP
+            }
+            : request;
+
+    /// <summary>Whether a normalized request holding one sampling value passes the checks a send applies at its mapped
+    /// reasoning level: true when it does, false when the sampling check refuses it, null when the level maps to no
+    /// native effort and the request cannot be made.</summary>
+    private bool? SamplingCarried(LlmChatRequest normalized, AnthropicModelProfile profile)
+    {
+        LlmChatRequest mapped;
+        try
+        {
+            mapped = normalized with { ReasoningLevel = AnthropicModelProfiles.MapReasoning(profile, normalized.ReasoningLevel) };
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+
+        try
+        {
+            AnthropicModelProfiles.ValidateSampling(SamplingRequest(mapped, profile), profile);
+            return true;
+        }
+        catch (Exception exception) when (exception is NotSupportedException or ArgumentOutOfRangeException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -244,6 +351,8 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
         while (true)
         {
             using HttpRequestMessage httpRequest = CreateHttpRequest(connection, request, payload, stream);
+            RequestTelemetry? timing = request.Telemetry?.Begin();
+            timing?.Sent();
             using HttpResponseMessage response = await Http.SendAsync(
                 httpRequest,
                 HttpCompletionOption.ResponseHeadersRead,
@@ -262,10 +371,12 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
             if (!stream)
             {
                 string body = await SdkHttpConsumption.ReadAsStringAsync(response.Content, cancellationToken);
+                timing?.CaptureReceipt();
                 (List<LlmStreamEvent> completeEvents, bool pausedComplete) = ReadCompleteResponse(
                     body, response, connection, request, enforcement, credential, secrets, reasoningText, webSearch, paused);
                 foreach (LlmStreamEvent completeEvent in completeEvents)
                 {
+                    timing?.ObserveAtReceipt(completeEvent);
                     yield return consumption.Publish<LlmStreamEvent>(completeEvent);
                 }
 
@@ -292,6 +403,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
 
             await foreach (string data in Sse.ReadDataPayloadsAsync(events, cancellationToken))
             {
+                timing?.CaptureReceipt();
                 lastEvent = data;
                 JsonDocument document;
                 try
@@ -342,6 +454,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 if (value.Length > 0)
                                 {
                                     text.Append(value);
+                                    timing?.ContentAtReceipt();
                                     yield return consumption.Publish<LlmStreamEvent>(new LlmTextDeltaEvent(value));
                                 }
                             }
@@ -349,6 +462,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 && LlmJson.GetString(thinkingDelta, "type") == "thinking_delta"
                                 && LlmJson.GetString(thinkingDelta, "thinking") is { Length: > 0 } thinking)
                             {
+                                timing?.ContentAtReceipt();
                                 if (reasoningText) { yield return consumption.Publish<LlmStreamEvent>(new LlmReasoningDeltaEvent(thinking, true)); }
                             }
                             else if (LlmJson.GetObject(root, "delta") is { } citationDelta
@@ -364,6 +478,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 int? index = LlmJson.GetInt(root, "index");
                                 string partialJson = LlmJson.GetString(toolDelta, "partial_json")
                                     ?? string.Empty;
+                                if (partialJson.Length > 0) timing?.ContentAtReceipt();
                                 if (index is not null
                                     && partialJson.Length > 0
                                     && toolCalls.TryGetValue(index.Value, out AnthropicToolCallBuilder? builder))
@@ -376,17 +491,25 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                             break;
                         case "content_block_start":
                             streamedContent.ObserveStart(root);
+                            if (LlmJson.GetObject(root, "content_block") is { } thinkingBlock
+                                && LlmJson.GetString(thinkingBlock, "type") == "thinking"
+                                && LlmJson.GetString(thinkingBlock, "thinking") is { Length: > 0 })
+                                timing?.ContentAtReceipt();
                             if (LlmJson.GetObject(root, "content_block") is { } initialBlock
                                 && LlmJson.GetString(initialBlock, "type") == "text"
                                 && LlmJson.GetString(initialBlock, "text") is { Length: > 0 } initialText)
                             {
                                 text.Append(initialText);
+                                timing?.ContentAtReceipt();
                                 yield return consumption.Publish<LlmStreamEvent>(new LlmTextDeltaEvent(initialText));
                             }
                             if (LlmJson.GetObject(root, "content_block") is { } hostedBlock)
                             {
                                 if (webSearch.Start(hostedBlock) is { } searching)
+                                {
+                                    timing?.ObserveAtReceipt(searching);
                                     yield return consumption.Publish<LlmStreamEvent>(searching);
+                                }
                                 if (webSearch.Complete(hostedBlock) is { } searched)
                                     yield return consumption.Publish<LlmStreamEvent>(searched);
                                 if (LlmJson.GetString(hostedBlock, "type") == "text"
@@ -413,6 +536,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 }
 
                                 toolCalls[toolIndex] = builder;
+                                timing?.ContentAtReceipt();
                                 yield return consumption.Publish<LlmStreamEvent>(new LlmToolCallStartedEvent(toolId, toolName, toolIndex));
                             }
 
@@ -426,6 +550,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
                                 && !completedBuilder.Completed)
                             {
                                 completedBuilder.Completed = true;
+                                timing?.ContentAtReceipt();
                                 yield return consumption.Publish<LlmStreamEvent>(new LlmToolCallCompletedEvent(completedBuilder.Build()));
                             }
 
@@ -782,7 +907,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
             isContextOverflow: LlmContextOverflow.Anthropic(LlmJson.GetString(error, "type"), LlmJson.GetString(error, "message")));
     }
 
-    public override async Task<IReadOnlyList<LlmModel>> ListModelsAsync(
+    public override async Task<LlmModelListing> ListModelsAsync(
         LlmConnection connection,
         CancellationToken cancellationToken = default)
     {
@@ -865,7 +990,7 @@ internal class AnthropicMessagesLlmClient : LlmClientBase, ILlmCatalogCapabiliti
             }
         }
 
-        return consumption.Publish<IReadOnlyList<LlmModel>>([.. models.OrderBy(model => model.DisplayName, StringComparer.OrdinalIgnoreCase)]);
+        return consumption.Publish(new LlmModelListing([.. models.OrderBy(model => model.DisplayName, StringComparer.OrdinalIgnoreCase)], false, []));
     }
 
     protected virtual HttpRequestMessage CreateHttpRequest(LlmConnection connection, LlmChatRequest request, JsonObject payload, bool stream)

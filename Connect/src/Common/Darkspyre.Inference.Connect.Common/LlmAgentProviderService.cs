@@ -5,6 +5,9 @@ using Darkspyre.Inference.Connect.LLM.Internal;
 
 namespace Darkspyre.Inference.Connect.LLM;
 
+/// <summary>Resolves a session's current connection with its catalog and account-usage binding.</summary>
+internal delegate Task<LlmConnection> LiveConnection(CancellationToken cancellationToken);
+
 /// <summary>Resolves configured connections for session-oriented agent transports.</summary>
 public sealed class LlmAgentProviderService : IDisposable, IAsyncDisposable
 {
@@ -88,13 +91,8 @@ public sealed class LlmAgentProviderService : IDisposable, IAsyncDisposable
         using LlmOperationLifetime.Lease operation = Enter(cancellationToken);
         cancellationToken = operation.Token;
         options = ClientTools.Snapshot(options);
-        LlmAccountUsageObservations.Reservation reservation = _observations.Reserve(connectionId);
-        LlmConnection connection = await LlmConnectionResolver.ResolveAsync(
-            Connections,
-            connectionId,
-            cancellationToken);
-        connection = await _catalogs.AttachCatalogAsync(connectionId, connection, cancellationToken);
-        connection = connection with { AccountUsageObservationBinding = reservation.Bind(connection) };
+        LiveConnection live = LiveFor(connectionId);
+        LlmConnection connection = await live(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfOpeningCanceled(cancellationToken);
         RuntimeInputAdmission.Validate(connection);
@@ -102,8 +100,36 @@ public sealed class LlmAgentProviderService : IDisposable, IAsyncDisposable
             connectionId,
             connection,
             options,
+            live,
             cancellationToken);
         return await OwnAsync(session, cancellationToken);
+    }
+
+    /// <summary>Describes the request settings of the agent client that runs <paramref name="connectionId"/>'s turns,
+    /// for each named model.</summary>
+    /// <param name="connectionId">The connection whose agent client describes the settings.</param>
+    /// <param name="modelIds">The models to describe.</param>
+    /// <param name="cancellationToken">Stops the wait; the description performs no provider work.</param>
+    /// <returns>One settings list per named model, in the order given.</returns>
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<LlmRequestSetting>>> DescribeRequestSettingsAsync(
+        string connectionId, IReadOnlyList<string> modelIds, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionId);
+        ArgumentNullException.ThrowIfNull(modelIds);
+        LlmConnection connection = await LlmConnectionResolver.ResolveAsync(
+            Connections,
+            connectionId,
+            cancellationToken);
+        connection = _catalogs.AttachPublishedCatalog(connectionId, connection);
+        ILlmAgentClient client = ClientFor(connection.Transport);
+        Dictionary<string, IReadOnlyList<LlmRequestSetting>> described = new();
+        foreach (string modelId in modelIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            described[modelId] = client.DescribeRequestSettings(connection, modelId);
+        }
+
+        return described;
     }
 
     /// <summary>Reopens a conversation by its thread ID through the transport's resume client.</summary>
@@ -119,13 +145,8 @@ public sealed class LlmAgentProviderService : IDisposable, IAsyncDisposable
         using LlmOperationLifetime.Lease operation = Enter(cancellationToken);
         cancellationToken = operation.Token;
         options = options is null ? null : ClientTools.Snapshot(options);
-        LlmAccountUsageObservations.Reservation reservation = _observations.Reserve(connectionId);
-        LlmConnection connection = await LlmConnectionResolver.ResolveAsync(
-            Connections,
-            connectionId,
-            cancellationToken);
-        connection = await _catalogs.AttachCatalogAsync(connectionId, connection, cancellationToken);
-        connection = connection with { AccountUsageObservationBinding = reservation.Bind(connection) };
+        LiveConnection live = LiveFor(connectionId);
+        LlmConnection connection = await live(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfOpeningCanceled(cancellationToken);
         RuntimeInputAdmission.Validate(connection);
@@ -133,10 +154,20 @@ public sealed class LlmAgentProviderService : IDisposable, IAsyncDisposable
             connectionId,
             connection,
             threadId,
+            live,
             options,
             cancellationToken);
         return await OwnAsync(session, cancellationToken);
     }
+
+    /// <summary>Resolves the live record and reserves a new observation for each resolution.</summary>
+    private LiveConnection LiveFor(string connectionId) => async cancellationToken =>
+    {
+        LlmAccountUsageObservations.Reservation reservation = _observations.Reserve(connectionId);
+        LlmConnection connection = await LlmConnectionResolver.ResolveAsync(Connections, connectionId, cancellationToken);
+        connection = await _catalogs.AttachCatalogAsync(connectionId, connection, cancellationToken);
+        return connection with { AccountUsageObservationBinding = reservation.Bind(connection) };
+    };
 
     private void ThrowIfOpeningCanceled(CancellationToken token)
     {

@@ -94,6 +94,29 @@ The console tester has no `prompt --request` option, and `claude-probe` runs onl
 a session with one turn: start it with the messages in `LlmAgentSessionOptions.Context`, run one turn with empty
 `Input`, and dispose it.
 
+**Ending a session.** `DisposeAsync` refuses new calls, waits for running operations to drain and then releases. A
+session whose operation does not end therefore never finishes disposing. `TerminateAsync` ends the session now: it
+refuses new calls, cancels every running operation, ends any process the runtime owns and releases without waiting for
+the drain, so a running stream's or tool call's result is lost. The termination owns the one completion: a disposal
+already waiting, including one whose release has begun, and every later `DisposeAsync` complete with the termination's
+result. Only a disposal that has already completed is returned as it is. The termination attempts its cancellation and
+its force independently and reports both failures. `LlmOperationLifetime.TerminateAsync` holds that rule for every
+session built on it. The Claude and Antigravity sessions cancel their reader, kill the CLI and release without awaiting
+outstanding tool-call completions. The kill (`CliSessionProcess.KillAsync`) is not a normal operation: it signals the
+process even after its retirement has begun, then reports that retirement's actual exit. An Antigravity session keeps a
+process it is closing as its retiring process until the close ends, so a termination forces that same process. Their
+conversations terminate the open CLI session, or the one a retirement is disposing. A managed session cancels its
+running request and resource callbacks without waiting for its producer, and shares one completion between disposal
+and termination. A
+Bedrock session, whose project is out of the build, cancels its request through its lease. `OwnedLlmAgentSession`, the facade's wrapper, marks itself
+retired at once and terminates the session it wraps.
+
+A caller may lend a nonwaiting telemetry ingress in `LlmAgentCallerServices` and pass opaque request correlation on
+`LlmAgentTurnRequest.Telemetry`. Generated-content event envelopes carry provider request correlation back to the
+caller. Connect records the actual request dispatch and first decoded content using nonwaiting ingress. Managed HTTP,
+local inference, and CLI sessions each observe their own boundary. The carrier is not sent to a provider or used as an
+ownership grant. The caller owns the ingress lifetime.
+
 The chat lane is internal adapter plumbing: `LlmChatRequest`, `LlmChatResult`, `LlmChatCompletionEvent`,
 `ILlmClient`, `ILlmAgentClient`, `LlmProviderService.StreamAsync`, `CompleteAsync` and `Bind`, the
 tool-output projection types and `LlmRichContentSupported`. `LlmChatMessage` stays public because hosts store
@@ -112,8 +135,13 @@ These public surfaces are deleted: `LlmProviderService.MeasureRequestAsync`, `Co
 `LlmAgentToolExecutionOwnership`, `LlmAgentSteering` and `LlmAgentCallerServiceKind`.
 `LlmAgentCapabilities.SupportsSteering` replaces `Steering`.
 
-**Turn settings.** `LlmAgentTurnRequest` carries `Instructions`, `Input` (may be empty), `Attachments`, `ModelId`,
-`ReasoningLevel`, `ServiceTier`, `AgentCount`, `OutputSchema`, `Temperature`, `MaxOutputTokens` and `ToolChoice`. A managed session applies
+**Turn settings.** `LlmAgentTurnRequest` carries `Instructions`, `Input` (may be empty), `TurnContext`, `Attachments`, `ModelId`,
+`ReasoningLevel`, `ServiceTier`, `SecurityAccess`, `AgentCount`, `OutputSchema`, `Temperature`, `MaxOutputTokens` and `ToolChoice`.
+`TurnContext` is sent after `Input` in the turn's user message, separated by a blank line. A managed session keeps
+it in that message while the turn runs, so every model step of the turn sends it, and returns the message to `Input`
+alone when the run ends; a later turn and a captured context never carry it. `SteerAsync`'s `turnContext` works the
+same way for a steer. Claude, Antigravity and Bedrock send it with the input; Claude's and Antigravity's own
+conversation records keep `Input` alone, while each CLI's own thread keeps what it received. A managed session applies
 `ToolChoice` to the turn's first model step and `Auto` after it. Empty `Input` appends no user message: the turn
 sends the context as it is, and with an empty context the turn completes at once as `Completed`. A Claude turn
 with empty `Input` and no attachments sends the opening context alone, or completes at once when there is none.
@@ -122,6 +150,8 @@ sends no tool choice. Claude drops an effort when the model reports no effort co
 Antigravity puts nonempty turn `Instructions` before the turn input the same way, turns an image URL in `Input` into
 `[Image: {url}]`, and appends the attachment notice for every attachment, because the CLI takes text only. A turn with
 empty `Input` and nothing to introduce completes at once as `Completed` without writing to the CLI.
+
+**Request-setting descriptions.** `ILlmClient` and `ILlmAgentClient` each describe the request settings the client applies to a model's turn when the turn sets no sampling or output cap. `LlmAgentProviderService.DescribeRequestSettingsAsync` resolves the connection, attaches only the catalog it has already published, and asks the client that runs that connection's turn. It calls no provider. Every description lists the seven required names from `LlmRequestSettingNames.Required` first, each with the applied value and its `LlmRequestSettingSource`. A setting the client does not send reports `NotSent`; one that follows the turn's own choice reports `VariesWithRequest`. A model's kept value (`Temperature`, `TopP`, `TopK`, `PresencePenalty`, `FrequencyPenalty`, `MaxOutputTokens` of its `ModelCapabilityOverrides` entry) is reported `Model` with its value only for a setting the client's payload writes, and only when the normalizer and the client's own sampling check keep it at every reasoning level a request can reach. When only some levels keep it, such as a model that accepts sampling only without reasoning, it reports `VariesWithRequest` with the value and a note naming those levels. The Responses clients write temperature, top_p and max_output_tokens; the Anthropic Messages client writes temperature, top_p and top_k, and a kept output cap replaces its default `max_tokens` while a reasoning level's thinking budget is still added to it. A setting a payload never writes, and every setting of the native Claude and Antigravity agents, stays `NotSent`.
 
 **Values the model cannot use.** Every request passes one normalizer before its client runs, and a managed
 session normalizes each request it builds, so its measure sees what is sent. A dropped setting is not reported.
@@ -260,8 +290,8 @@ in its own message by the attachment notice, so any history opens.
 | SupportsContextStatus | Supported | Supported | Supported | Supported | Supported |
 | SupportsCompactionHandoff | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported |
 | SupportsNativeResume | Unsupported | Unsupported | Supported | Supported | Unsupported |
-| SupportsSteering | Supported | Supported | Supported | Unsupported | Supported |
-| SupportsSteeringAttachments | Unsupported | Unsupported | Supported | Unsupported | Unsupported |
+| SupportsSteering | Supported | Supported | Supported | Supported | Supported |
+| SupportsSteeringAttachments | Model-dependent | Model-dependent | Supported | Unsupported | Model-dependent |
 | SupportsInterrupt | Supported | Supported | Supported | Unsupported | Supported |
 | SupportsExternalToolHandoff | Supported | Supported | Unknown | Unsupported | Supported |
 | ResourceObservation | Unsupported | Unsupported | Supported | Unsupported | Unsupported |
@@ -284,6 +314,9 @@ feature is Unknown, the reasoning level set is empty, and the prompt cache repor
 OpenAI's endpoint also lists web search, code execution, document search and remote MCP (see "Hosted search").
 The listing is the service's own `/models`; on OpenAI's endpoint a model with no listed window takes its published
 window and output limit, and elsewhere the listed values are used as they are.
+The registered Responses client disables automatic redirects on its existing primary handler. A 3xx response
+fails through the existing redacted provider-error path without following or replaying the request. The SDK's
+handler ownership, pooled connection lifetime and generation timeout stay unchanged.
 
 **Grok.** A Grok connection (`LlmTransport.XaiResponses`, provider id `grok-subscription`, in the Subscription group)
 signs in with a Grok subscription through the xAI device code and only that way; it has no API key field. Setup's
@@ -351,24 +384,70 @@ Standard, Fast; null is Auto). `LlmProviderCapabilities.ServiceTiers` lists the 
 normalizer maps the requested tier to the nearest offered one: Auto stays Auto, an offered tier is itself, and a
 missing Economy or Fast becomes Standard when offered, else Auto. A model that offers no tier gets none. The
 Responses payload sends `service_tier` `flex` for Economy, `default` for Standard and `priority` for Fast, and nothing
-for Auto. Codex, Claude and Grok offer no tiers, so a requested tier is dropped and the turn runs. Grok never sends
-`service_tier` and does not read saved `XaiConnectionOptions`. An OpenAI API connection
+for Auto. Direct Codex offers Standard and Fast on catalog models whose `service_tiers` include `priority`. Claude and
+Grok offer no tiers, so a requested tier is dropped and the turn runs. Grok never sends `service_tier` and does not
+read saved `XaiConnectionOptions`. An OpenAI API connection
 has a Service tiers switch, `CapabilityOverrides.SupportsServiceTiers`, shown as the `Service tiers` checkbox in its
 editor. Unset, it is on for `api.openai.com` and off elsewhere; a checkbox value equal to the endpoint's default
 stores null, so the default follows a later endpoint change. With the switch on, OpenAI's endpoint offers the
 profile's tiers (the pricing page's) and another endpoint offers all four; with it off, the model offers none.
+
+**Security access.** `LlmProviderCapabilities.SecurityAccess` describes a provider-named elevated access level and
+whether the account may use it, must enroll first, cannot use it on this model, or was not offered it on any model.
+`Required` means choosing the model also chooses the level. `LlmAgentTurnRequest.SecurityAccess` is true for the
+model's elevated level, false for its standard level and null for no choice. The normalizer keeps a choice only when
+the model reports the level as available. Direct Codex maps this provider-neutral contract to Daybreak; other
+providers report no security-access offer.
 
 **Agent count.** A turn asks a multi-agent model for a number of agents with `LlmAgentTurnRequest.AgentCount`; null
 leaves the provider's default in place. `LlmProviderCapabilities.AgentCounts` lists the counts the model accepts, and
 is empty for a model that takes none. The request normalizer maps the requested count to the nearest offered count,
 the larger of two equally near ones. A model that offers none gets none, and the turn runs. No provider offers a count.
 
-**Context lengths in the editor.** An OpenAI API connection's editor shows `Context lengths` rows, none until
-`Add row` is pressed (the CommonDesign D6 exception recorded in `AGENTS.md`). Each row names a model, chosen from the
-connection's listing or entered by hand, and a length of at least 1 token. Each edit rewrites
-`ModelCapabilityOverrides` from the complete rows: a row's model gets `MaxContextTokens`, a removed or incomplete
-row clears only that model's length, and an entry left with no value is removed. A row without a model or a length,
-or two rows for one model, block the save.
+**Per-model values in the edit form.** Editing a saved connection shows its models as one table
+(`SetupModelTableField`): one row per listed model, then every model that has a saved override, is the connection's
+model or is named by the host's `LlmSettings.KeptModelIds` and that the list lacks. The host's kept ids are read when
+the table is built and are not saved in the connection. A row's context-limit and thinking-cap dropdowns appear when the provider offers
+them. The context-limit dropdown lists powers of two from 4,096 up to the model's listed `MaxContextTokens`, then
+that maximum when it is not a power of two, or up to 1,048,576 when the model reports none; its first entry is
+"Default (N)" with the listed maximum, or "Default" when none is reported. The thinking-cap dropdown lists powers of
+two from 256 up to the model's listed `MaxOutputTokens`, or 65,536 when none is reported, and never above the row's
+context limit when one is set; its first entry is "No cap". A saved value that none of the options offers appears as
+one option labelled "N (saved)". Choosing a row's limit stores or clears that model's `MaxContextTokens` or
+`ThinkingTokenBudget` in `ModelCapabilityOverrides`; an entry left with no value is removed. The add steps carry no
+per-model groups; a new connection takes its per-model values in Edit.
+
+Each row also carries the model's six kept request values (`Temperature`, `TopP`, `TopK`, `PresencePenalty`,
+`FrequencyPenalty` and `MaxOutputTokens` of `LlmCapabilityOverrides`, each null when unset), its 23 support switches
+and its reasoning levels, all stored in that model's `ModelCapabilityOverrides` entry. The table sets them through
+`SetValue(modelId, SetupModelValue, double?)`, which also sets the context length and thinking cap,
+`SetSwitch(modelId, switchName, SetupSupport)` and `SetReasoningLevels(modelId, levels)`. A refused edit returns an
+invalid result and changes nothing. `SetValue` accepts these ranges and clears the value when given null: temperature
+0 to 2; top_p above 0 and at most 1; top_k and maximum output tokens whole numbers of 1 or more; each penalty -2 to
+2; thinking cap a whole number of 256 or more; context length a whole number of 4,096 or more. A switch name is the
+`InferenceSupport?` member's name in kebab case with its `supports-` prefix, such as `supports-top-p`; `Default`
+clears the override, and a row reports a stored `Unknown` as `Default`. Reasoning levels are the `LlmReasoningLevel`
+names in kebab case, such as `extra-high`, where `none` is the level `None`: null clears the override so the catalog's
+levels apply, an empty list stores an empty set so the model offers no level, and an unknown name is refused. Draft
+change detection compares reasoning-level sets by their members, while keeping null distinct from an empty set.
+
+`SetupModelTableField.Apply(IReadOnlyList<SetupModelEdit>)` applies a batch of `SetupModelEdit(ModelId, Cell, Value)`
+edits all or nothing, for a client that edits cells by name and text. `LlmSettings` keeps its draft record, the selected
+model, the setup status, the sign-in state an edit clears (interaction, device code, browser authorization, callback and
+prerequisite flags) and, for Azure, the deployment-edited flag, runs each edit through the same per-cell setter a row's
+control calls, and puts all of it back at the first edit that is refused or throws; an exception then propagates. A batch that is
+refused changes nothing, edits made earlier and not yet saved stay, and no model is added or removed beyond the entries
+the batch names. A signed-in subscription connection also offers **Sign in again** and **Sign out** through one shared
+action pair. Sign in again uses the provider's existing sign-in flow and replaces the saved credential only on Save.
+Sign out clears only the draft credential with the existing explicit Clear intent; Save keeps the connection, model,
+settings and external role assignments. Discarding the draft preserves the saved sign-in. A saved connection whose
+draft explicitly clears its credential can be saved signed out; a new connection with required sign-in still cannot.
+The cells are `default` (only `true`), `context-length` and `thinking-cap` (only when the table shows
+them), `temperature`, `top-p`, `top-k`, `presence-penalty`, `frequency-penalty` and `max-output-tokens` (invariant-culture
+numbers, null clears), each `supports-` switch name (`default`, `supported` or `unsupported`; null is `default`) and
+`reasoning-levels` (`default` or null for the catalog's levels, the empty text for none, otherwise comma-separated level
+names). Text that is not of the cell's kind, and any other cell name including `model`, is refused with its own message;
+ranges and names are checked only by the setters.
 
 **Images out.** An `LlmImageGenerationTool` in `HostedTools` lets Codex and the OpenAI API generate images, and the session
 commits each finished image through `CallerServices.Resources` and reports it as an `LlmAgentImageOutputEvent`.
@@ -424,12 +503,10 @@ observed blocks. An absent count stays unknown, and provider-reported USD stays 
 Codex uses the same web-search serializer and observer. `CodexReplay` retains `web_search_call` type, id, status and action,
 including search queries and any returned sources. Citations remain observed `result.Citations`. The existing shared codec
 omits output-only annotations from replayed message blocks; replay carries text and the source-bearing search action.
-The capability is route-wide; no model allowlist or bypass of hosted-tool validation is added. A manually authorized
-subscription-wire qualification with compatibility `0.159.3` and `gpt-6.1-sol` accepts `tools:[{"type":"web_search"}]`, returns
-HTTP 200/`response.completed`, a completed `web_search_call` and a URL citation for a public NASA query. That qualification
-names one model; it does not assert that every subscription model offers the operation. The focused
-`DirectCodexTests.WebSearchIsMappedAndReplayedWithCitations` uses a synthetic form of that event shape, checks the requested
-tool/source include and citation output, then retains the call/action/sources and text on the next request. It makes no live call.
+The capability is route-wide; no model allowlist or bypass of hosted-tool validation is added. The focused
+`DirectCodexTests.WebSearchIsMappedAndReplayedWithCitations` uses a synthetic form of the provider's event shape, checks
+the requested tool/source include and citation output, then retains the call/action/sources and text on the next request.
+It makes no live call and establishes no subscription-model entitlement.
 
 Grok offers image generation on every model, and web and X search on models whose catalog row enables backend
 search. Its `ILlmSessionHostedTools` supplies web and X search to managed steps only, not summaries. A caller's tool
@@ -1030,7 +1107,7 @@ The package also includes `Darkspyre.Inference.Connect.TTS` for external
 PocketTTS HTTP synthesis and `Darkspyre.Inference.Connect.Audio` for external TangoFlux generation.
 They are included in the Connect product project, not separate NuGets. See
 [PocketTTS integration](#pockettts-speech) and
-[TangoFlux integration](#tangoflux-audio). The coordinated source package version is **11.20.0**.
+[TangoFlux integration](#tangoflux-audio). The coordinated source package version is **11.22.0**.
 
 The packages target .NET 11. Credentials
 for direct API transports remain owned by the host through `ILlmConnectionSource`; the connector
@@ -1534,7 +1611,9 @@ and the setup editor exposes it as one Default/Enabled/Disabled choice per level
 Anthropic API-key, Gemini API and ChatGPT subscription connections read each model's levels from the
 provider's model catalog, which `LlmModelListCache` keeps. The first capability query or generation on a
 new connection version therefore lists the connection's models once. When that listing fails, the adapter
-uses its own model-family table and the operation proceeds.
+uses its own model-family table and the operation proceeds. A later failed listing for a connection version that
+once listed re-publishes that version's last listing together with the failure diagnostic, so the published rows
+survive a connection that stops answering; only a version whose first listing failed publishes no rows.
 
 Codex also reads `supports_reasoning_summary_parameter` and `input_modalities` from the selected
 model's catalog entry. A false summary flag disables public reasoning and summary requests without
@@ -1549,8 +1628,10 @@ lists the same native level first, then lower native levels, then the below-mini
 lowest to highest. The first catalog/override-listed native choice in that explicit row is sent.
 For a model listing `none` and `high`, `Maximum` sends `high` and `Medium` sends `none`.
 When a model lists only `low` and `high`, `None` sends `low`; this does not disable reasoning.
-Null leaves the provider default unchanged. Missing or empty native-level observations retain
-Unknown support and send an explicit requested effort with its existing native spelling.
+Null normally leaves the provider default unchanged. Direct Codex sends the selected catalog entry's
+`default_reasoning_level` when the turn names no level; a caller-selected level still wins. Missing or empty
+native-level observations retain Unknown support and send an explicit requested effort with its existing native
+spelling.
 No shared distance/rank calculation or host-side native selection runs. The caller request and
 reported native-level catalog remain unchanged. Summary requests follow the mapped native effort.
 
@@ -1582,6 +1663,14 @@ API reports no capabilities. `None` sends `reasoning.effort: "none"` and `Maximu
 verified reasoning model accepts `temperature` only with `ReasoningLevel = None`; a request without a
 level counts as reasoning, because these models default to effort `medium`. A model without a table row
 offers `Minimal` to `ExtraHigh` and accepts temperature at any level.
+
+The OpenAI API provider's edit form offers a per-model thinking cap in its models table for non-OpenAI
+endpoints. Each row's cap is stored in `ModelCapabilityOverrides.ThinkingTokenBudget`. Clearing a row's cap
+clears only that cap and preserves the model's other corrections. OpenAI's own endpoint hides the column
+without erasing saved caps. The Responses adapter sends a configured cap as the top-level
+`thinking_token_budget` field only to non-OpenAI endpoints, including when the reasoning level is unset. The
+cap is a ceiling over the requested level; the level itself is unchanged. A model without a cap sends no
+budget field.
 
 ## PocketTTS speech
 
@@ -1886,11 +1975,27 @@ OpenAI-style discovery preserves positive integer `context_length`, `top_provide
 `top_provider.max_completion_tokens` and `max_model_len` limits when reported. Missing or invalid
 values remain unknown. The adapter does not invent limits for OpenAI model-list entries.
 
-`LlmProviderService.ListModelsAsync` keeps each connection's model list in `LlmModelListCache`, which
-`AddLlmConnect` registers once for the registration owner's lifetime. A list stays until the exact
-tuple of connection `Version` and nullable resolved continuation scope changes, or until
-`RefreshModelsAsync` lists again and replaces it. Every connection or credential edit changes
-`Version`. The tuple compares both components separately and distinguishes null from empty scope.
+`LlmProviderService.ListModelsAsync` reads cached facts from the one `LlmModelListCache` registered by
+`AddLlmConnect`. `RefreshModelsAsync` is the fresh operation used by natural UI reads. Each fresh demand waits
+for the connection/view's production slot and dispatches its own provider read; it never substitutes a read
+already dispatched before that demand. Cached capability and generation readers share published facts or the
+current producer. The owner compares the exact connection `Version`, nullable resolved continuation scope,
+committed/draft view and the existing endpoint/transport/credential-equivalence scope. Private model-owner
+proof is absent from that equivalence. `ReadPublished` reads only committed facts at the exact version;
+`Changed` reports committed completion/invalidation with a safe connection ID. A listing may carry the provider's
+opaque `ProviderVersion`. A response admitted under the same configuration can report a later version through
+`ObserveVersion`; the cache raises `StaleObserved` when the value differs from the published listing, or when the
+listing supplied no version. The signal is fenced by the committed scope and deduped by the last observed transition,
+so a matching version records the transition without refreshing and a later change back can signal again. The event
+runs on the reporting thread; its subscriber starts the canonical fresh read instead of running it inline. Failed
+attempts publish a diagnostic, not a successful empty list.
+
+`EnsureInitialRead` admits only the first read of an unlisted committed connection/version before source or vault
+resolution starts. Its owner-held pending publication reads as `Listed=false`, so repeated snapshot reads start no
+additional initial demand. The callback uses the same fresh runtime operation on the owner's thread-pool lifetime.
+Actual production replaces admission's empty definition scope with its admitted scope. Resolution failures complete
+with a safe diagnostic; rendering never retries them. Natural Dropdown and Settings fresh demands do not use that
+initial-admission shortcut and still dispatch independently. Existing version and retirement fences govern both.
 For xAI, an epoch also compares an allowlisted immutable copy of the actual admitted credential,
 endpoint, region, service tier, agent count, headers, provider options and capability overrides.
 This catches a refreshed credential returned with its original source version; equality is local
@@ -1900,16 +2005,16 @@ The focused catalog regressions exercise an actual credential-access refresh and
 save through the chat facade. The refreshed original-version snapshot replaces the old catalog and
 uses the new token for both REST listings. The HTTP boundary is offline; this does not qualify xAI
 OAuth or account entitlement.
-Concurrent requests for one connection share a single listing, request accounting and managed sessions
-read the same list, and a failed listing is not kept. Common's `ILlmInference` carries the same pair:
-`ListModelsAsync` may answer from a kept list, and `RefreshModelsAsync` lists again. A service built by
-hand without the shared cache keeps its own.
+Request accounting and managed sessions read the same cached list. Common's `ILlmInference` retains the
+same cached/fresh pair. A standalone service with no supplied cache owns one cache. Settings managers borrow
+that same owner and give each settings object a private view; their short-lived facades do not create private
+caches. Choice queries and Check call `RefreshModelsAsync`. Unsaved edits never replace committed facts,
+acquire a reservation or seed saved switches. Manager disposal retires its draft entries, not the borrowed owner.
 
-A tuple change or explicit refresh fences publication from the replaced in-flight listing.
-Its waiting callers follow the replacing epoch to the newest listing and receive that listing's result or failure.
-Only their own cancellation or cache retirement cancels their wait. Replacement does not cancel the provider's
-entered call. An already-cancelled request
-does not start or replace a listing.
+A scope replacement or explicit invalidation fences old publication. A fresh read queues behind actual
+production rather than canceling or superseding it. Caller cancellation before fresh dispatch removes only that
+demand's queue position; after dispatch it stops only the caller's wait. The owner retains the production slot
+through actual completion. Retirement cancels and drains producers. An already-cancelled request starts no read.
 An xAI epoch shares one generic REST listing and lazily reads only requested chat, image, video or
 embedding family listings. Replacement fences each subsequent route and publication. Exact model
 IDs take precedence; ambiguous aliases do not enrich facts or choose a profile. Missing fields remain
@@ -1918,9 +2023,29 @@ register or enable unfinished media adapters. Voice listing remains an uncached 
 The optional same-access LLM facade on `XaiFamilyBinding` now supplies this internal cached family
 path using its explicit selection ID and already acquired snapshot. It does not resolve or refresh
 again, and its caller fence belongs only to the waiter, never to shared catalog production.
-Publication copies the ordered list, catalog JSON and mutable capability sets. Adapter-owned lists,
-sets and JSON documents do not remain authoritative after publication. Every caller reads the same
-read-only snapshot until replacement.
+The same listing producer fills only missing model capabilities through its already-selected synchronous
+`GetCapabilities` over the already-fetched catalogue. Supplied capabilities remain authoritative. Explicit model
+limits remain independent facts: Settings and composer present those same limits even when feature support is unknown.
+A failed model
+capability lookup leaves only that model's capabilities unknown and adds a safe owner diagnostic; no extra provider
+read or projection cache fills that gap.
+
+Publication copies the ordered list, catalog JSON, mutable capability sets and all reservation/holder arrays.
+Adapter-owned lists, sets and JSON documents do not remain authoritative after publication. Every caller reads
+the same immutable facts until replacement.
+
+The active OpenAI API adapter alone reads explicit arbiter reservation capability and public holder/resident
+metadata. Available choices remain separate from held models whose supporting definition is absent.
+`LlmConnection.ModelOwner` is a transient, JSON-ignored host claim. Its proof never enters prompts, model
+arguments, connection exports or continuation/account equivalence. The service admits it only after the current
+listing explicitly supports reservations; ordinary endpoints receive no arbiter claim. The adapter encodes the
+actual coordination name in its private request header and includes the proof in existing error redaction.
+The selected adapter rejects ownership-claim names in configured public/credential headers and HTTP defaults
+before sending discovery, inference, tokenization or release. Private authority comes only from the scoped owner,
+never a header supplied by a model, connection export or shared client default.
+`ReleaseModelAsync` addresses only that caller's hold through the same configured HTTP client at the listener's
+`/models/release` root route. It never unloads a model or changes pins; failures retain the safe named-holder
+message. Successful release invalidates the same committed publication for its next owned read.
 
 `AddLlmConnect` also registers one disposable `LlmAccountUsageObservations` for its owning service
 provider. That provider owns one dependency generation, not an application-global store shared across
@@ -2128,6 +2253,8 @@ references keep their order and duplicates. Copied native content is built and i
 before the prompt is written. This path neither changes caller selection nor restores a native
 continuation from foreign history. Native context capture and replacement remain unsupported;
 the caller retains its resource authority and selection.
+Native Claude and Antigravity MCP tool calls resolve tool-result content support from the current turn's connection and
+model once per call. Each call retains that projection through completion, including when the next turn starts.
 Claude MCP tool results materialize only their explicitly named, already-selected resources. They
 do not append unrelated selected files. The existing MCP projection carries text/JSON and images;
 logical content it cannot carry, including PDF on this route, is left out with the tool-output notice. Public tool
@@ -3540,6 +3667,11 @@ ends. Consumers discard unfinished text and reasoning without changing completed
 replacement event clears transient recovery progress through an empty `LlmAgentActivityEvent`.
 After three interruptions, the turn reports that recovery failed and completed tool results are retained.
 
+`LlmAgentCallerServices.Hooks` lets the caller observe each managed provider-stream attempt, including retries that
+produce no output, and each automatic context-full compaction. A before callback can end the run with its reason.
+An after callback reports the outcome
+of each allowed operation, including failure. A compaction reports `compacted` only when it installs changed context.
+
 **Accounting:** `ILlmAgentSession.MeasureContextAsync(proposedContext, ct)` returns `LlmRequestAccounting`.
 Session accounting uses base settings
 while idle and the frozen executing model/instructions/tools while paused, including queued steering
@@ -3653,7 +3785,7 @@ Actual media, selected resources and their opaque continuation make occupancy un
 Responses, direct Codex and Bedrock Converse record the provider's reported input
 and output tokens on the continuation state (`LlmContinuationState.InputTokens` and `OutputTokens`). The
 Responses and Codex estimates do not use them: a reported count describes the earlier request it answered,
-not the one being measured. They tokenize the actual projected request and, on Codex, add the pinned 0.159.3
+not the one being measured. They tokenize the actual projected request and, on Codex, add the pinned 0.179.0
 CLI's coarse encrypted-content length approximation, and report `Estimated`. Omission descriptors are not
 replacement attachment input and do not discard the estimate. Compaction-request usage never becomes replacement occupancy. Other providers do not inherit
 this heuristic. Codex and Claude CLI estimates count inline attachments and binary tool output with
@@ -3761,8 +3893,9 @@ under More options, and `Engine` shows the engine choice. `AuthenticationCheck` 
 installed and signed in. `SignIn` names the sign-in action's id, its button text, its flow (`DeviceCode` through the
 transport's `ILlmDeviceLogin`, or `BrowserCode` through its `ILlmBrowserLogin`, which owns its redirect address) and
 whether Save needs it. `AcceptsApiKey` shows an optional API key field, `ServiceTiers` shows the Service tiers
-checkbox with its help text and the endpoint host on which it starts checked, and `OffersContextLengths` shows the
-Context lengths rows. A provider whose Check asks its command-line tool and whose sign-in is required runs only on
+checkbox with its help text and the endpoint host on which it starts checked, and `OffersContextLengths` and
+`OffersThinkingCaps` show the models table's context-limit and thinking-cap columns. A provider whose Check asks
+its command-line tool and whose sign-in is required runs only on
 that sign-in's own token: the tool's own login counts for neither Save, the Check nor the model list, and the model
 field reports `{definition id}-sign-in-required` until the sign-in completes. `LlmProviderService.SignInAsync` follows
 the same declarations: a device-code sign-in, or the command-line tool's check.
@@ -4233,7 +4366,7 @@ uncertain outcome requires readback first. The
 [generic editor example](../Common/examples/Darkspyre.Inference.Setup.Examples/README.md) compiles the
 same renderer against both Connect and Tensor. No UI framework is shipped in these packages.
 
-These contracts use the synchronized source package version 11.20.0. The old LLM setup-input/action description
+These contracts use the synchronized source package version 11.22.0. The old LLM setup-input/action description
 types were replaced by Common setup contracts in the 11.3.0-rc.1 breaking-contract release.
 Settings objects carry provider-owned unsaved-change state, the current authentication interaction and
 explicit choice capabilities for the shared Settings editor.
@@ -4471,9 +4604,13 @@ inherit Anthropic account observations. These measurements are separate from gen
 and are not public stream events.
 
 The store merges each reported bucket by its own observation time. Each observed quota or credit
-retains `Observation.ObservedAt` and `Source`; reset and expiry stay unknown unless reported. Raw Claude
-utilization uses a fraction and its reset uses Unix seconds. Codex raw utilization uses percent.
-Anthropic token remaining counts are approximate. Codex observed IDs match queried meter/window IDs.
+retains `Observation.ObservedAt` and `Source`; reset and expiry stay unknown unless reported. Summary, plan and the
+active-quota signal each keep their own latest snapshot timestamp, independently of numeric window updates. A quota
+observation that names the active Codex meter marks that meter active and the others inactive; an observation with no
+active signal leaves the earlier signal in place. Raw Claude utilization uses a fraction and its reset uses Unix
+seconds. Codex raw utilization uses percent, and Codex stream `codex.rate_limits` events enter the same observation
+owner as response headers. Anthropic token remaining counts are approximate. Codex observed IDs match queried
+meter/window IDs.
 Connection version, provider or account-scope replacement clears prior observations and fences late
 results from the old binding. A generation-owned reservation is taken before each chat, polling or
 native-session host resolution: an older asynchronous completion cannot replace a newer identity,
@@ -4516,50 +4653,42 @@ copied, or used as a fallback. Former executable endpoints (`codex`, `local://co
 paths) now fail with migration guidance. Direct Codex settings have no endpoint field: they always
 use the official endpoint, so saving an edit replaces a former value. Save requires a completed
 ChatGPT sign-in, or a saved credential that the edit keeps. Model
-discovery uses the direct authenticated catalog. A model whose catalog entry lists
-`supported_reasoning_levels` offers exactly those levels; other models offer `Minimal` to `ExtraHigh`.
+discovery uses the direct authenticated catalog. Entries are ordered by the provider's priority, with a stable
+catalog-order tie break. A model whose catalog entry lists `supported_reasoning_levels` offers exactly those levels;
+other models offer `Minimal` to `ExtraHigh`. The catalog also supplies each model's default reasoning effort and
+verbosity, Fast service-tier offer, Daybreak security-access offer, short notice and usable share of its context
+window. The listing retains the provider's ETag as its version.
 
-The adapter targets Codex CLI `0.159.3`, independently of the Inference package version.
+The adapter targets Codex CLI `0.179.0`, independently of the Inference package version.
 Its `User-Agent`, `version` header and catalog `client_version` use that same version for discovery,
 generation and account usage. Additional `version` and `User-Agent` headers are reserved on this
 transport; other custom headers retain their existing policy. The reviewed upstream baseline is
-[`rust-v0.159.3`](https://github.com/openai/codex/releases/tag/rust-v0.159.3), source commit
-`01fc69f4026735edfdf6789820549727a4867b11`. A model with `supports_experimental_context` uses its
-`max_context_window`. Other catalog limits use `context_window`, falling back to `max_context_window` only when the
-former is absent or null. Positive reported limits are physical
-context limits, not an invented usable-context or compaction budget. Unknown limits remain null.
-Matching the version does not establish full CLI tooling or endpoint parity.
-The focused direct-Codex regression verifies the same pin on catalog, generation and account-usage
-requests through the public facade. Selected catalog reasoning, summary and input-modality facts
-reach model capabilities; admitted reasoning controls reach generation. Its synthetic HTTP responses do not
-establish live subscription entitlement or endpoint acceptance.
-The existing ConsoleTester at source `3a52055` completes direct device OAuth sign-in and
-discovers seven actual models with its independent vault credential. Its selected `gpt-6-luna`
-passes all four existing protocol checks: a complete function call retains continuation state,
-the document tool result supplies its verification word, multiple assistant states replay without
-server-stored history, and an image prompt completes. The tester exits successfully with JSON
-reflection disabled and no retries. Installed Codex CLI and the adapter pin both report `0.159.3`.
-These results qualify the selected catalog/tool/content/replay routes, not every model, credential
-refresh, managed-session compaction, other platforms or complete CLI tooling parity.
+[`rust-v0.179.0`](https://github.com/openai/codex/releases/tag/rust-v0.179.0). A model with
+`supports_experimental_context` uses its `max_context_window`. Other catalog limits use `context_window`, falling back
+to `max_context_window` only when the former is absent or null. A whole-number
+`effective_context_window_percent` from 1 through 100 reduces that physical limit to the usable context window.
+Unknown limits remain null. Matching the version does not establish full CLI tooling or endpoint parity.
+
+A turn with no explicit reasoning or answer-length choice uses the catalog's defaults when the model supports them.
+The request carries a model's advertised standard or Daybreak access program only when the session choice and model
+offer require it. A required-Daybreak model always sends its advertised Daybreak level. Fast mode remains the
+provider-neutral service-tier choice and sends the provider's `priority` tier.
 
 Upstream defines the release number in `codex-rs/Cargo.toml` under `[workspace.package]`.
-The [main-branch source](https://github.com/openai/codex/blob/2635431edbd43279a4da9c1199456758fbbc8ad3/codex-rs/Cargo.toml#L161-L162)
-contains the placeholder `0.0.0`; the
-[selected release source](https://github.com/openai/codex/blob/01fc69f4026735edfdf6789820549727a4867b11/codex-rs/Cargo.toml#L160-L161)
-contains `0.159.3`. The
-[release workflow](https://github.com/openai/codex/blob/2635431edbd43279a4da9c1199456758fbbc8ad3/.github/workflows/rust-release.yml#L11-L55)
-runs on `rust-v*.*.*` tags and blocks the build unless the tag without `rust-v` exactly matches
-the Cargo package version. Cargo supplies that package metadata to `env!("CARGO_PKG_VERSION")`,
-which upstream uses for its
-[User-Agent](https://github.com/openai/codex/blob/01fc69f4026735edfdf6789820549727a4867b11/codex-rs/login/src/auth/default_client.rs#L156-L165)
-and [version header](https://github.com/openai/codex/blob/01fc69f4026735edfdf6789820549727a4867b11/codex-rs/model-provider-info/src/lib.rs#L532-L535).
-There is no separate release-version build override in this path. Connect's compatibility pin
-matches the selected release metadata, not main's placeholder or the Inference package version.
+The tagged release source carries `0.179.0` as the Cargo workspace package version. The release workflow runs on
+`rust-v*.*.*` tags and requires the tag to match that package version. Cargo supplies the same metadata to upstream's
+`User-Agent` and `version` header. Connect's compatibility pin matches the selected release metadata, not the
+Inference package version.
 
 Chat and managed agents share SSE request mapping, attachments, tool definitions, reasoning level,
 JSON Schema, and ordered opaque response-state replay. Requests use `store: false`; the library
-does not retrieve server history or send `previous_response_id`. `ConversationKey` provides cache
-affinity only; managed sessions use `ThreadId`. Temperature, top-p and output-limit enforcement
+does not retrieve server history or send `previous_response_id`. A request with a `ConversationKey` uses one
+adapter-owned persistent Responses socket for its endpoint, account and conversation when that socket is available.
+The socket negotiates per-message compression, carries one request at a time and retains the provider's turn-routing
+token only for the same managed turn. A credential change fences the old socket. A failure before the first response
+message falls back once to a zstd-compressed HTTP request and holds that conversation on HTTP for five minutes; a
+failure after output begins is reported and is never replayed. Requests without a conversation key stay on HTTP.
+Managed sessions use `ThreadId` as the conversation key. Temperature, top-p and output-limit enforcement
 are `Unknown` for this direct endpoint. Explicit values reach the existing Responses fields
 unchanged. Unknown admission does not promise endpoint acceptance or output-limit enforcement.
 JSON-object mode remains unsupported because the adapter has no mapping for it.
@@ -4705,9 +4834,10 @@ attachment access must survive reopen or live compaction. Keep the original file
 cache affinity is not file storage.
 
 Managed sessions expose `ThreadId` and `SessionId`, explicit interrupt, safe-boundary steering,
-and host context operations. A managed steer joins the running turn as text, so it reports
-`SupportsSteeringAttachments` Unsupported and throws `NotSupportedException` for a steer with attachments rather
-than dropping them. Codex and Claude continue, fork and rewind by starting a new session with the cut
+and host context operations. A managed steer joins the running turn with its input and attachments at the next model step.
+`SupportsSteeringAttachments` is supported when the selected model can take prompt images or documents, including unknown
+capability values. Unsupported attachment kinds are refused before the steer is queued. Each taken steer emits its caller's
+steer ID in `LlmAgentSteerTakenEvent`. Codex and Claude continue, fork and rewind by starting a new session with the cut
 history; `ResumeSessionAsync` refuses on both. Claude supports interrupt and steering. Tools return
 text plus provider-neutral image/document attachments. On Codex, an image URL in a turn's input
 becomes the text `[Image: {url}]`. Claude receives tool-result resources inline in the bridge's MCP results;
@@ -4719,8 +4849,8 @@ sessions that run their calls add `update_plan` after the Host's tools, and `loa
 instructions when a `SkillFolders` folder holds a `SKILL.md`. Inference answers both (`Plan updated.`, or the
 SKILL.md text and the skill's folder); a Host tool of either name is used in its place.
 
-A Claude steer is a user message written to the CLI with `priority: "next"` and `origin: {kind: "human"}`, keyed by a
-new uuid. It carries the attachments passed to `SteerAsync` as the content blocks of that message, the same blocks a
+A Claude steer is a user message written to the CLI with `priority: "next"` and `origin: {kind: "human"}`, keyed by the
+caller's steer ID as its uuid. It carries the attachments passed to `SteerAsync` as the content blocks of that message, the same blocks a
 turn's attachments become, so `SupportsSteeringAttachments` is Supported. They take the turn path's normalization,
 reference validation and resource inlining: an attachment the model or route cannot take is left out and named in a
 text block of the same message. The steer does not wait for the turn gate, and its echo never starts a host turn. During a tool call the CLI adds
@@ -4728,9 +4858,15 @@ the steer to the tool results of the same turn. When the steer arrives as the mo
 with `queued_turn_count` above 0 and then starts its own turn for the steer. The host turn stays open across both CLI
 turns and completes at the second result; its usage request ids carry a suffix per CLI turn, and its run totals add
 them. The steer's `command_lifecycle` frames, keyed by `command_uuid`, track it: `started` records it in the saved
-history at that point of the turn; `cancelled`, `discarded` or `refused` before `started` reports a warning on the
-turn. An interrupt first withdraws the turn's unstarted steers with `cancel_async_message`. A steer still unstarted
-when the conversation reopens the CLI is recorded in the history the new CLI opens with.
+history and emits `LlmAgentSteerTakenEvent` at that point of the turn; `cancelled`, `discarded` or `refused` before `started` reports a warning on the
+turn. An interrupt first withdraws the turn's unstarted steers with `cancel_async_message`. When the conversation reopens
+the CLI, a confirmed write not yet started moves into the new opening and reports taken after that opening is written
+with the next input. An uncertain write stays correlated for a later lifecycle until the host turn's event stream closes.
+It is never replayed into a new opening.
+
+Antigravity queues text steers for the running host turn. The next host-tool result carries them as model-audience text;
+if a successful inner turn ends first, the conversation sends the pending messages in another inner turn under the same
+host turn. It reports each input when taken. A failed or interrupted inner turn ends without hiding the failure.
 
 ## AWS Bedrock AgentCore Harness transport
 
@@ -5108,7 +5244,13 @@ process: chat, agent sessions and model discovery fail with an `LlmProviderExcep
 401 and whose provider code is `claude_sign_in_required`, which Connect reports as
 `AuthenticationRequired`, and the `auth status` check reports signed out. In the settings editor the
 sign-in action stays offered, the model field reports `claude-subscription-sign-in-required`, and Save is
-unavailable until the connection is signed in.
+unavailable until the connection is signed in. ChatGPT reports the same typed 401 authentication-required shape when
+its OAuth credential, access token or account id is absent. Grok retains its existing authentication-required failure.
+
+A saved Claude token that the CLI refuses is classified only from structured output: a result with `is_error: true`
+and `api_error_status: 401`, or an assistant line with `error: "authentication_failed"`. Both the chat and agent lanes
+raise the same 401 `claude_sign_in_required` provider failure used for a missing token. No message, result or standard
+error text decides this classification. Other Claude errors retain their existing provider-failure behavior.
 
 Subscription prompts run in an empty temporary workspace with safe mode, tools, slash commands,
 permission prompts, and session persistence disabled. Darkspyre.Inference.Connect.LLM sends the complete prompt as BOM-free
@@ -5736,8 +5878,12 @@ Connect keeps the connection's catalog in its shared model cache. A provider lis
 selected engine's catalog, so explicit Connect refresh also replaces any list the engine keeps.
 
 Generation and embeddings reject nonempty connection or request `ProviderOptions`, connection
-`AdditionalHeaders`, and connection or model capability overrides. SelfHost passes typed Common
-inputs to the engine. An engine owns its capabilities; connection overrides do not change them.
+`AdditionalHeaders`, and connection or model capability overrides. A model entry that holds only the six per-model
+request defaults (`Temperature`, `TopP`, `TopK`, `PresencePenalty`, `FrequencyPenalty`, `MaxOutputTokens`) is not a
+capability override and is accepted. SelfHost passes typed Common inputs to the engine. An engine owns its
+capabilities; connection overrides do not change them. SelfHost reports a kept default as `Model` in its request-setting
+description unless the engine's capabilities make the normalizer drop it. Its model table offers request defaults, not
+capability switches or reasoning-level overrides.
 
 Conversations open through `LlmAgentProviderService` and use the same `ManagedLlmAgentClient<TClient>`
 opening, request normalization, context accounting and tool loop as Codex and the OpenAI API.

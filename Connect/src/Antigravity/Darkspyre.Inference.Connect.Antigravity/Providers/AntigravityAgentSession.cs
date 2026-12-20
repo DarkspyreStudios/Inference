@@ -35,9 +35,17 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
     // The host folder that holds schema scratch and the host-tools service; AGY's environment names it to the MCP program.
     private readonly ILlmDataFolder _dataFolder;
     private readonly AntigravityLaunch _defaults;
-    private readonly LlmConnection _connection;
+    private LlmConnection _connection;
+    // Resolves the connection as it now is; each turn refreshes _connection from it before Admit decides capabilities and effort.
+    private readonly LiveConnection _live;
     // The session's host tools, when it offers any; their session ID reaches AGY's MCP program through the environment.
     private readonly AntigravityHostTools? _hostTools;
+    internal Action? InputSent { get; set; }
+
+    internal void SetSteerDelivery(Func<string, IReadOnlyList<string>> delivery)
+    {
+        if (_hostTools is not null) _hostTools.SteerDelivery = delivery;
+    }
     private readonly HashSet<(int Generation, int Index)> _accountedSteps = [];
     private readonly NoAgentResources _resources = new(LlmAgentResourceStopStatus.Unknown);
     private readonly LlmOperationLifetime _retirement = new();
@@ -45,6 +53,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
     private readonly List<Exception> _cleanupFailures = [];
 
     private IAntigravityCliSessionProcess? _process;
+    // The process a close has taken from _process and is still retiring, so a termination can force the same owner.
+    private IAntigravityCliSessionProcess? _retiringProcess;
     private Channel<ProcessLine> _lines = Channel.CreateUnbounded<ProcessLine>();
     private Task _reader = Task.CompletedTask;
     private string? _schemaDirectory;
@@ -52,6 +62,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
     private int _generation;
     private SessionState _state = SessionState.Idle;
     private bool _expectingOutput;
+    private RequestTelemetry? _activeTiming;
     private string? _fault;
     private string? _threadId;
     // Sent once, ahead of the first turn's input; the notice reports what the opening history could not carry.
@@ -74,6 +85,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         ILlmDataFolder dataFolder,
         AntigravityLaunch defaults,
         LlmConnection connection,
+        LiveConnection live,
         AntigravityHostTools? hostTools,
         string? introduction,
         string? openingNotice)
@@ -85,6 +97,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         _dataFolder = dataFolder;
         _defaults = defaults;
         _connection = connection;
+        _live = live;
         _launch = defaults;
         _introduction = introduction;
         _openingNotice = openingNotice;
@@ -101,6 +114,9 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
     public string ThreadId => _threadId ?? throw new InvalidOperationException("The session has no conversation yet.");
 
     public string SessionId => ThreadId;
+
+    internal LlmConnection Connection => _connection;
+    internal string? ModelId { get { lock (_sync) return _launch.ModelId; } }
 
     /// <summary>The usage AGY reported for the first model response of the current or last turn; null until it reports one.</summary>
     internal LlmUsage? FirstStepUsage
@@ -127,13 +143,14 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         AntigravityLaunch launch,
         string? conversationId,
         LlmConnection connection,
+        LiveConnection live,
         AntigravityHostTools? hostTools,
         string? introduction,
         string? openingNotice,
         CancellationToken cancellationToken)
     {
         AntigravityCliLlmClient.ResolveCapabilities(connection, launch.ModelId);
-        var session = new AntigravityAgentSession(factory, executable, workingDirectory, dataFolder, launch, connection, hostTools,
+        var session = new AntigravityAgentSession(factory, executable, workingDirectory, dataFolder, launch, connection, live, hostTools,
             introduction, openingNotice);
         try
         {
@@ -154,7 +171,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         using LlmOperationLifetime.Lease operation = _retirement.Enter(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
-        return Task.FromResult(AntigravityNativeAgent.Capabilities);
+        return Task.FromResult(AntigravityNativeAgent.Capabilities with { SupportsSteering = InferenceSupport.Unsupported });
     }
 
     public Task<LlmRequestAccounting> MeasureContextAsync(
@@ -224,7 +241,9 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        (AntigravityLaunch launch, string prompt, JsonElement? schema, bool introduces) = Admit(request);
+        // The turn uses one live connection; only an admitted turn publishes it for tool calls.
+        LlmConnection fresh = await _live(cancellationToken).ConfigureAwait(false);
+        (AntigravityLaunch launch, string prompt, JsonElement? schema, bool introduces) = Admit(request, fresh);
         if (prompt.Length == 0)
         {
             // Empty input with nothing to introduce sends nothing: the turn completes at once.
@@ -234,7 +253,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             yield return new LlmAgentTurnCompletedEvent(ThreadId, emptyTurnId, LlmAgentCompletionReason.Completed, null);
             yield break;
         }
-        bool usageDeltas = (AntigravityCliLlmClient.ResolveCapabilities(_connection, launch.ModelId).SupportsUsageDeltas != InferenceSupport.Unsupported);
+        bool usageDeltas = (AntigravityCliLlmClient.ResolveCapabilities(fresh, launch.ModelId).SupportsUsageDeltas != InferenceSupport.Unsupported);
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
@@ -250,6 +269,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                 FaultLocked("The Antigravity CLI produced output while no turn was active.");
                 ThrowIfUnavailable();
             }
+            _connection = fresh;
             _state = SessionState.Running;
         }
 
@@ -282,7 +302,10 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             yield return new LlmAgentTurnStartedEvent(ThreadId, turnId);
             cancellationToken.ThrowIfCancellationRequested();
 
-            string? writeFailure = await WritePromptAsync(prompt, cancellationToken).ConfigureAwait(false);
+            RequestTelemetry? timing = request.TurnTelemetry?.Begin();
+            lock (_sync) { _activeTiming = timing; }
+            string? writeFailure = await WritePromptAsync(prompt, timing, cancellationToken).ConfigureAwait(false);
+            if (writeFailure is null) InputSent?.Invoke();
             string? openingNotice = null;
             if (introduces && writeFailure is null)
             {
@@ -338,7 +361,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                 foreach (LlmAgentEvent agentEvent in mapped)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    yield return agentEvent;
+                    yield return turn.InputSeen ? timing?.AttachGenerated(agentEvent) ?? agentEvent : agentEvent;
                     cancellationToken.ThrowIfCancellationRequested();
                 }
             }
@@ -361,6 +384,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         }
         finally
         {
+            lock (_sync) { _activeTiming = null; }
             if (!settled)
             {
                 // Cancellation or an abandoned enumeration: the turn's outcome is unknown, so the owned process
@@ -372,7 +396,9 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
 
     public Task SteerAsync(
         string turnId,
+        string steerId,
         IReadOnlyList<LlmAgentContent> input,
+        IReadOnlyList<LlmAgentContent> turnContext,
         IReadOnlyList<LlmMessageAttachment> attachments,
         CancellationToken cancellationToken = default)
     {
@@ -450,11 +476,42 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         ThrowCleanupFailures();
     }
 
+    public Task TerminateAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_sync)
+        {
+            _state = SessionState.Disposed;
+            _expectingOutput = false;
+            _resources.Dispose();
+            return _retirement.TerminateAsync(TerminateSessionAsync);
+        }
+    }
+
+    // Kills AGY and releases its host tools without waiting for running operations or tool calls. A process a close is
+    // still retiring is forced too: the kill reaches the same owner and reports its actual exit.
+    [SuppressMessage("Design", "CA1031", Justification = "Every cleanup stage runs and its failure is preserved for all retirement callers.")]
+    private async Task TerminateSessionAsync()
+    {
+        IAntigravityCliSessionProcess? retiring;
+        lock (_sync) { retiring = _retiringProcess; }
+        if (retiring is not null)
+        {
+            try { await retiring.KillAsync().ConfigureAwait(false); }
+            catch (Exception error) { RecordCleanupFailure(error); }
+        }
+        try { await CloseProcessAsync(graceful: false).ConfigureAwait(false); }
+        finally
+        {
+            if (_hostTools is not null) await _hostTools.DisposeAsync().ConfigureAwait(false);
+        }
+        ThrowCleanupFailures();
+    }
+
     /// <summary>
     /// The turn's launch flags and its prompt: the introduction on the session's first sent turn, the turn instructions,
     /// the input, and a notice for each attachment AGY cannot take. Settings AGY has no flag for are not sent.
     /// </summary>
-    private (AntigravityLaunch Launch, string Prompt, JsonElement? Schema, bool Introduces) Admit(LlmAgentTurnRequest request)
+    private (AntigravityLaunch Launch, string Prompt, JsonElement? Schema, bool Introduces) Admit(LlmAgentTurnRequest request, LlmConnection connection)
     {
         ArgumentNullException.ThrowIfNull(request.Input);
         ArgumentNullException.ThrowIfNull(request.Attachments);
@@ -472,18 +529,19 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             request.ModelId ?? _defaults.ModelId,
             request.ReasoningLevel ?? _defaults.Effort,
             request.OutputSchema?.GetRawText());
-        LlmProviderCapabilities capabilities = AntigravityCliLlmClient.ResolveCapabilities(_connection, launch.ModelId);
-        launch = launch with { Effort = AntigravityCliLlmClient.MapReasoning(_connection, launch.ModelId, launch.Effort) };
+        LlmProviderCapabilities capabilities = AntigravityCliLlmClient.ResolveCapabilities(connection, launch.ModelId);
+        launch = launch with { Effort = AntigravityCliLlmClient.MapReasoning(connection, launch.ModelId, launch.Effort) };
 
         // An attachment AGY cannot take is left out, with the shared notice in its place.
-        string notices = LlmRequestNormalizer.Normalize(_connection, new LlmChatRequest
+        string notices = LlmRequestNormalizer.Normalize(connection, new LlmChatRequest
         {
             ModelId = launch.ModelId ?? string.Empty,
             Messages = [new("user", string.Empty) { Attachments = request.Attachments }]
         }, capabilities).Messages[0].Content;
 
         var input = new StringBuilder();
-        foreach (LlmAgentContent content in request.Input)
+        // AGY keeps its own thread, so the turn context goes with the input.
+        foreach (LlmAgentContent content in ManagedAgentSession.SentInput(request.Input, request.TurnContext))
         {
             if (input.Length > 0) input.Append('\n');
             input.Append(content switch
@@ -656,12 +714,13 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         await StartProcessAsync(launch, conversationId, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<string?> WritePromptAsync(string prompt, CancellationToken cancellationToken)
+    private async Task<string?> WritePromptAsync(string prompt, RequestTelemetry? timing, CancellationToken cancellationToken)
     {
         IAntigravityCliSessionProcess process = _process ?? throw new InvalidOperationException("The session has no process.");
         string line = AntigravityProtocol.WriteUserInput(prompt);
         try
         {
+            timing?.Sent();
             await process.WriteAsync(line, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             return null;
@@ -678,6 +737,9 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         {
             while (await process.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
             {
+                RequestTelemetry? timing;
+                lock (_sync) { timing = _activeTiming; }
+                RequestReceipt? received = timing?.CaptureLine();
                 cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(line))
                 {
@@ -704,7 +766,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                     {
                         FaultLocked("The Antigravity CLI produced output while no turn was active.");
                     }
-                    writer.TryWrite(new ProcessLine(generation, parsed, null));
+                    writer.TryWrite(new ProcessLine(generation, parsed, null, received));
                 }
             }
             Publish(ProcessLine.End with { Generation = generation });
@@ -762,6 +824,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         {
             process = _process;
             _process = null;
+            if (process is not null) _retiringProcess = process;
             reader = _reader;
             _reader = Task.CompletedTask;
             schemaDirectory = _schemaDirectory;
@@ -778,6 +841,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             catch (Exception error) { RecordCleanupFailure(error); }
             try { await reader.ConfigureAwait(false); }
             catch (Exception error) { RecordCleanupFailure(error); }
+            lock (_sync) { if (ReferenceEquals(_retiringProcess, process)) _retiringProcess = null; }
         }
         if (schemaDirectory is not null)
         {
@@ -899,7 +963,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
         return difference <= int.MaxValue ? (int)difference : null;
     }
 
-    private readonly record struct ProcessLine(int Generation, AntigravityEvent? Event, Exception? Error)
+    private readonly record struct ProcessLine(int Generation, AntigravityEvent? Event, Exception? Error, RequestReceipt? Receipt = null)
     {
         public static ProcessLine End { get; } = new(0, null, null);
 
@@ -923,6 +987,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
 
         public bool IsComplete { get; private set; }
 
+        public bool InputSeen => _inputSeen;
+
         /// <summary>Set when the session cannot continue after this turn.</summary>
         public string? FaultReason { get; private set; }
 
@@ -942,8 +1008,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             {
                 return line.Event switch
                 {
-                    AntigravityStep step => MapStep(step),
-                    AntigravityResult result => MapResult(result),
+                    AntigravityStep step => MapStep(step, line.Receipt),
+                    AntigravityResult result => MapResult(result, line.Receipt),
                     _ => Fail("Antigravity CLI reported a second handshake during a turn.", fault: true)
                 };
             }
@@ -953,7 +1019,7 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             }
         }
 
-        private List<LlmAgentEvent> MapStep(AntigravityStep step)
+        private List<LlmAgentEvent> MapStep(AntigravityStep step, RequestReceipt? received)
         {
             if (step.ConversationId is not null && !string.Equals(step.ConversationId, ThreadId, StringComparison.Ordinal))
             {
@@ -977,6 +1043,8 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
                 throw new InvalidDataException("Antigravity CLI reported work before this turn's input.");
             }
             ObserveUsage(events);
+            if (step is { StepType: "agent_response", TextDelta.Length: > 0 } || step.Tool is not null)
+                session._activeTiming?.ContentAt(received);
 
             string itemId = $"{_generation}:{step.StepIndex}";
             if (_announced.Add(step.StepIndex))
@@ -1048,13 +1116,15 @@ internal sealed class AntigravityAgentSession : ILlmAgentSession
             }
         }
 
-        private List<LlmAgentEvent> MapResult(AntigravityResult result)
+        private List<LlmAgentEvent> MapResult(AntigravityResult result, RequestReceipt? received)
         {
             if (result.ConversationId is not null && !string.Equals(result.ConversationId, ThreadId, StringComparison.Ordinal))
             {
                 throw new InvalidDataException("Antigravity CLI reported a result for a different conversation.");
             }
             IsComplete = true;
+            if (_inputSeen && result.Status == "SUCCESS" && (result.Response.Length > 0 || result.StructuredOutput is not null))
+                session._activeTiming?.ContentAt(received);
             var events = new List<LlmAgentEvent>();
             (LlmUsage? usage, string? warning) = session.SettleUsage(_generation, result.Usage, _ledger);
             if (warning is not null)

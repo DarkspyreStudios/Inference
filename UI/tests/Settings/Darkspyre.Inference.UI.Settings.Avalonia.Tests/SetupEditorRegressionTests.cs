@@ -162,5 +162,6 @@ public sealed class SetupEditorRegressionTests
             Copies.Add((text, source));
             return Task.CompletedTask;
         }
+        public Task ShowSheetAsync(global::Avalonia.Visual source, string title, global::Avalonia.Controls.Control content, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

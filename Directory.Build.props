@@ -4,7 +4,7 @@
     <DarkspyreDependencyMode Condition="'$(DarkspyreDependencyMode)' == ''">Source</DarkspyreDependencyMode>
   </PropertyGroup>
   <PropertyGroup>
-    <!-- Darkspyre.Common's local-service libraries are not packages; the host-tools projects always build them from source. -->
+    <!-- Darkspyre.Common's telemetry and local-service libraries are not packages; their consumers build them from source. -->
     <DarkspyreCommonSourceRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../Darkspyre.Common'))</DarkspyreCommonSourceRoot>
   </PropertyGroup>
 
@@ -24,7 +24,7 @@
     <Copyright>Copyright (c) 2026 Darkspyre Studios, LLC</Copyright>
     <RepositoryType>git</RepositoryType>
     <RepositoryUrl>https://github.com/DarkspyreStudios/Inference</RepositoryUrl>
-    <Version>11.20.0</Version>
+    <Version>11.22.0</Version>
     <!-- The runtimes the HostTools and Antigravity packages carry a host-tools service and MCP program for. -->
     <HostToolsRuntimeIdentifiers>osx-arm64;osx-x64;linux-x64;linux-arm64;win-x64;win-arm64</HostToolsRuntimeIdentifiers>
   </PropertyGroup>

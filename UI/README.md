@@ -6,7 +6,7 @@ Connect, Tensor or a UI framework's DLLs.
 | Package | Holds |
 | --- | --- |
 | `Darkspyre.Inference.UI.Settings.Core` | UI-neutral pieces both editors share: `IInferenceSettingsInteractionHost`, `IInferenceSettingsPathPicker`, `SetupEditorState`, `SetupNumberEdit<T>` and the editor's input state. Namespace `Darkspyre.Inference.UI.Settings`. |
-| `Darkspyre.Inference.UI.Settings.Avalonia` | The Avalonia editor: `InferenceSettingsEditor`, `ConnectionTabs`, `SetupInstallStatusCard` and `IAvaloniaSettingsInteractionHost`. Namespace `Darkspyre.Inference.UI.Settings.Avalonia`. |
+| `Darkspyre.Inference.UI.Settings.Avalonia` | The Avalonia editor: `InferenceSettingsEditor`, `SetupInstallStatusCard`, `IAvaloniaSettingsInteractionHost` and the form layout's `SetupFormSlot`, `ModelSwitches`, `ModelSwitchReading`, `ModelSwitchState`, `SetupNotice` and `SetupNoticeLevel`. Namespace `Darkspyre.Inference.UI.Settings.Avalonia`. |
 | `Darkspyre.Inference.UI.Settings.Blazor` | The Blazor editor, drawn with Lumeo: the `InferenceSettingsEditor` and `ConnectionTabs` components and their field, number input, model pack card, install chip and status card components. Namespace `Darkspyre.Inference.UI.Settings.Blazor`. |
 
 A host references the editor for its UI framework, which brings Core with it.
@@ -26,8 +26,9 @@ override choices distinguish Default (inherit) from Unknown, Enabled (Supported)
 
 The host supplies `IInferenceSettingsInteractionHost` to authorize declared side effects, run provider actions through
 `ExecuteAsync(manager, settings, action, progress, token)`, open the browser and show a folder. The Avalonia editor
-takes `IAvaloniaSettingsInteractionHost`, which adds the window's clipboard. An editor does not own the settings, the
-manager, or any engine behind it.
+takes `IAvaloniaSettingsInteractionHost`, which adds the window's clipboard and its layered sheet. An editor does not own the settings, the
+manager, or any engine behind it. The Avalonia editor coalesces action progress before dispatching it to the UI and
+shows the latest progress with the completed action result.
 
 ## Blazor editor
 
@@ -107,11 +108,12 @@ troubleshooting text only when the person opens "Trouble signing in?".
 A step that names a `CheckPrerequisites` action, in settings whose `Status.Installed` applies, shows
 a checklist above its actions. The first item reads "✓ Installed: <executable>" once the check has
 found the tool, "Not installed" when it has not, and "Not checked yet" while the observation is
-unknown or stale; a missing tool's prerequisite shows as an interaction. The second item reads
-"✓ Signed in", or offers the step's sign-in action. A step with no sign-in action offers the
-prerequisite instructions with their recheck instead. The tail leaves out the actions the checklist
-draws. The editor runs the check once when such a step is first shown, and again after a sign-in
-completes.
+unknown or stale; a missing tool's prerequisite shows as an interaction. A connection with a sign-in uses one shared
+control in either editor. When it holds a sign-in, the control reads "✓ Signed in" and offers **Sign in again** and
+**Sign out**. Otherwise it offers the provider's sign-in button. The signed-in state is the presence of the sign-out
+action, not the last authentication check. A step with no sign-in action offers the prerequisite instructions with its
+recheck instead. The tail leaves out the actions the shared control or checklist draws. The editor runs the check once
+when such a step is first shown, and again after a sign-in completes.
 
 On a step whose `ActionIds` contains `test`, choosing a model from the `model` field's list, or
 typing one and pressing Enter or leaving the box, runs the test. Text typed into the manual box,
@@ -120,15 +122,59 @@ shows "Test reply received in 1.4 s", the result's `Message`, and a **Test again
 
 ## Editing an existing connection
 
-`ConnectionTabs` shows a connection's settings on two tabs, "Connection" and "Model", one per step;
-each step's own title is its heading, and no step list or Back and Next buttons show. One editor
-serves both tabs, so typed input and a sign-in in progress carry across them. Its
-`MoreOptionsContent` goes to the Connection tab. `ModelTabContent` (an Avalonia `Control?` init property, a Blazor
-`RenderFragment?` parameter) is host content drawn at the end of the Model tab, below its step, and only while that
-tab is selected. The host frames the tabs with the connection's name
-and saves through `SaveAsync`; `CommitCompleted` reports the result. A refused save selects the tab
-with the problem. `State` and `StateChanged` report the editor's `SetupEditorState`, so the host
-enables its Save from `CanSave` and asks before discarding unsaved changes.
+A saved connection's settings object declares its edit layout as an `InferenceSettings.EditForm` beside the guided
+steps. Set `UseEditForm` and the editor shows that form in place of the steps: one page, with no step list and no Back
+and Next buttons. The form is blocks of groups; each block shows its title as a heading and its description, then each
+group with its section title as a subheading and its fields, and an advanced group shows in the "Advanced" expander.
+The same field inputs, pending-input checks, issues and save gate serve the form. Its redraw key is the block, group and
+field ids, never the busy state, so typed input and focus survive a redraw and a running action leaves the fields alone.
+Each block's actions show at the block's end and run as in the step layout.
+
+The models block holds one `SetupModelTableField`: the connection's models as rows with a Default checkbox, the model,
+an On toggle, Context limit and Thinking cap dropdowns and an Advanced… button, with Turn all on, Turn all off, Refresh
+list and a filter. Rows are keyed by model id; a row's controls are created once and updated in place, and the row order
+rebuilds only when the set of ids changes. The table reads the model list once when the form opens and again only on
+Refresh list. The dropdowns apply through `SetupModelTableField.SetValue`.
+
+Advanced… shows a plain `ModelAdvancedPanel` control through `IAvaloniaSettingsInteractionHost.ShowSheetAsync(source,
+title, content, token)`, titled "Advanced: <model>". The host owns the layered surface (a Sheet in the app), its
+scrolling and every way to close it; the editor draws no overlay of its own, and the call returns when the person closes
+the sheet. The panel holds the six kept request values (temperature, top_p, top_k, presence and frequency penalty,
+maximum output tokens) as number boxes, the support switches as Default, Supported or Unsupported dropdowns, and the
+reasoning levels as checkboxes with "Use the model's levels". A row whose `Switches` are empty offers no capability
+controls, so its panel shows only the number cells; a null `ReasoningLevels` still means the catalog's levels. Every edit applies to the draft as it is made, through
+`SetValue`, `SetSwitch` or `SetReasoningLevels`, and the result goes to the editor like a dropdown's, so the unsaved-change
+state follows it. A number applies on each change when it parses; an empty box keeps no value. A value the field refuses,
+or text that is no number, shows its message and stays in the table, not in the sheet. The same holds for a refused
+context-limit or thinking-cap dropdown, support switch, level set or Default choice: the table keeps the refusal per
+model and cell, and its control keeps showing the stored value (a dropdown shows it as its placeholder with nothing
+selected, so choosing the stored value is a selection change; a click on the stored default accepts it again), with the
+message shown when the sheet opens again. Every held cell is reported as pending input on the models field's one entry
+in the editor's input state, with each cell's own issue. Save stays unavailable while any cell is held, and the row's
+Advanced button is marked. Only an accepted edit of a cell removes it: a valid value, the stored choice or another valid
+one, or an emptied box; every other held cell stays. An accepted Default clears every refused Default, since they are one
+choice. A model that leaves the field while it holds
+a cell stays as an unlisted row, from its last values, so its sheet can reopen with the retained choices and messages. The
+row goes once no cell is held and its sheet is closed, or when the field lists the model again. The input state also
+covers the fields of the edit form, not only the steps'. Unticking "Use the model's levels" stores an empty set, so the
+model offers no level until one is ticked. The panel redraws from each table redraw, and its controls become unavailable
+while the table is, or when the table shows no row for the model.
+
+The form layout adds four members to the editor:
+
+- `FormSlots` places host controls in a group, at its start or end, as a `SetupFormSlot(GroupId, AtStart, Content)`.
+- `Switches` supplies the On column as a `ModelSwitches(Read, Set)`; `Read` answers each model's
+  `ModelSwitchReading(ConnectionOn, Models)` with each model's `ModelSwitchState(On, Effective)`. `Set` applies a toggle; null `Switches` hides the column. When the connection is off, its model switches and bulk actions are unavailable.
+- `Notice` raises a `SetupNotice(Title, Message, Level)` for a passing action result or a switch message, for the host
+  to show as a toast.
+- `SupplementaryContent` shows below the form, as it shows below the step now.
+
+`MoreOptionsContent`, `IntroContent` and the step members keep their meaning for the step layout, which adding a
+connection and the engine entry still use. The host frames the form with the connection's name and saves through
+`SaveAsync`; `CommitCompleted` reports the result, and a refused save marks each issue's field and brings the first
+field with an error into view. `State` and `StateChanged` report the editor's `SetupEditorState`, so the host enables
+its Save from `CanSave` and asks before discarding unsaved changes. The Blazor editor keeps its `ConnectionTabs` and
+step layout.
 
 ## Showing a folder
 

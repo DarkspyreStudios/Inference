@@ -29,7 +29,7 @@ public static partial class HostToolsRuntime
         IServicePlatform platform = CreatePlatform();
         ServiceRegistration registration = await InstallAsync(platform, package, folders, cancellationToken).ConfigureAwait(false);
         IServiceSubscription subscription = await new ServiceConnector(platform, registration, ObserveLaunch)
-            .ConnectAsync(cancellationToken).ConfigureAwait(false);
+            .ConnectAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         return new HostToolsClient(subscription);
     }
 

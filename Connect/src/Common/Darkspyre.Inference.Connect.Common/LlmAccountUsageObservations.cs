@@ -77,10 +77,23 @@ public sealed class LlmAccountUsageObservations : IDisposable
                     || prior.Observation?.ObservedAt <= credit.Observation?.ObservedAt)
                 { current.Credits[credit.Id] = credit; }
             }
+            if (snapshot.Quotas.Any(quota => quota.IsActive.HasValue)
+                && (current.ActiveAt is null || snapshot.RetrievedAt >= current.ActiveAt))
+            {
+                current.ActiveAt = snapshot.RetrievedAt;
+                current.ActiveMeter = snapshot.Quotas.FirstOrDefault(quota => quota.IsActive == true)?.MeterId;
+            }
+            if (snapshot.Summary is not null && (current.SummaryAt is null || snapshot.RetrievedAt >= current.SummaryAt))
+            { current.Summary = snapshot.Summary; current.SummaryAt = snapshot.RetrievedAt; }
+            if (snapshot.Plan is not null && (current.PlanAt is null || snapshot.RetrievedAt >= current.PlanAt))
+            { current.Plan = snapshot.Plan; current.PlanAt = snapshot.RetrievedAt; }
             current.Snapshot = new()
             {
                 RetrievedAt = current.Snapshot?.RetrievedAt > snapshot.RetrievedAt ? current.Snapshot.RetrievedAt : snapshot.RetrievedAt,
-                Quotas = Array.AsReadOnly(current.Quotas.Values.ToArray()),
+                Summary = current.Summary,
+                Plan = current.Plan,
+                Quotas = Array.AsReadOnly(current.Quotas.Values.Select(quota => quota with
+                { IsActive = current.ActiveAt is null ? null : current.ActiveMeter is not null && quota.MeterId == current.ActiveMeter }).ToArray()),
                 Credits = Array.AsReadOnly(current.Credits.Values.ToArray())
             };
         }
@@ -113,6 +126,12 @@ public sealed class LlmAccountUsageObservations : IDisposable
         internal long ResolutionOrder { get; set; } = resolutionOrder;
         internal Dictionary<string, LlmQuotaWindow> Quotas { get; } = new(StringComparer.Ordinal);
         internal Dictionary<string, LlmCreditBalance> Credits { get; } = new(StringComparer.Ordinal);
+        internal string? ActiveMeter { get; set; }
+        internal DateTimeOffset? ActiveAt { get; set; }
+        internal string? Summary { get; set; }
+        internal DateTimeOffset? SummaryAt { get; set; }
+        internal string? Plan { get; set; }
+        internal DateTimeOffset? PlanAt { get; set; }
         internal LlmAccountUsageSnapshot? Snapshot { get; set; }
         internal void Clear() { Quotas.Clear(); Credits.Clear(); Snapshot = null; }
     }

@@ -29,6 +29,9 @@ public sealed record LlmModel(
     /// <summary>A short explanation of the availability state, or null when the provider gives none.</summary>
     public string? AvailabilityReason { get; init; }
 
+    /// <summary>The provider's short note about the model, or null.</summary>
+    public string? Notice { get; init; }
+
     /// <summary>The provider's own catalog entry, kept for the adapter that listed it. Not part of the host contract.</summary>
     internal JsonElement? CatalogEntry { get; init; }
 }

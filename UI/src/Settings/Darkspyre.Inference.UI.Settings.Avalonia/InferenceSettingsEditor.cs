@@ -20,6 +20,7 @@ public sealed class InferenceSettingsEditor : UserControl
     private readonly IInferenceSettingsStatusSource? statusSource;
     private readonly SetupEditorInputState inputs = new();
     private readonly Dictionary<string, SetupFieldInput> fields = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ContentControl> formActions = new(StringComparer.Ordinal);
     private readonly HashSet<string> openSections = new(StringComparer.Ordinal);
     private SetupFieldInput? callback;
     private SetupEditorState? lastPublishedState;
@@ -40,6 +41,7 @@ public sealed class InferenceSettingsEditor : UserControl
     private CancellationTokenSource? actionCancellation;
     private SetupValidation validation = SetupValidation.Valid;
     private bool attached;
+    private bool modelsLoaded;
     private bool closed;
     // The editor's regions. The step and the interaction keep their views while their shape stays, so a field that
     // holds focus keeps it while the person types.
@@ -49,6 +51,7 @@ public sealed class InferenceSettingsEditor : UserControl
     private readonly ContentControl issuesRegion = new();
     private readonly ContentControl tailRegion = new();
     private string? stepShape;
+    private string? formShape;
     private string? interactionShape;
 
     /// <summary>Creates the editor.</summary>
@@ -92,7 +95,7 @@ public sealed class InferenceSettingsEditor : UserControl
 
     /// <summary>
     /// False hides the step list and the Back and Next buttons and shows the current step's title as its heading;
-    /// <see cref="ShowStep"/> chooses the step. <see cref="ConnectionTabs"/> uses this for its tabs.
+    /// <see cref="ShowStep"/> chooses the step.
     /// </summary>
     internal bool StepNavigation { get; init; } = true;
 
@@ -101,6 +104,18 @@ public sealed class InferenceSettingsEditor : UserControl
     /// A host that draws its own step strip from <see cref="CurrentStepIndex"/> and <see cref="StepChanged"/> sets it.
     /// </summary>
     public bool ShowStepList { get; init; } = true;
+
+    /// <summary>True shows settings.EditForm in place of the steps when it is not null.</summary>
+    public bool UseEditForm { get; init; }
+
+    /// <summary>Host controls placed in a form group: at its start, or at its end.</summary>
+    public IReadOnlyList<SetupFormSlot> FormSlots { get; init; } = [];
+
+    /// <summary>The host's switches for the models table's On column; null hides the column.</summary>
+    public ModelSwitches? Switches { get; init; }
+
+    /// <summary>A passing action result or a switch message for the host to show as a toast.</summary>
+    public event EventHandler<SetupNotice>? Notice;
 
     /// <summary>Raised after Save. A Committed result means the host closes the dialog.</summary>
     public event EventHandler<SetupCommitResult>? CommitCompleted;
@@ -131,7 +146,10 @@ public sealed class InferenceSettingsEditor : UserControl
         this.Changed();
     }
 
-    private bool ShowsStepList => this.StepNavigation && this.ShowStepList && this.Steps.Count > 1;
+    private bool ShowsStepList => this.StepNavigation && this.ShowStepList && this.Steps.Count > 1 && !this.UsesForm;
+
+    // The form layout replaces the steps when the settings declare an edit form and the host asks for it.
+    private bool UsesForm => this.UseEditForm && this.settings.EditForm is not null;
 
     private SetupStep? CurrentStep => this.stepIndex < this.Steps.Count ? this.Steps[this.stepIndex] : null;
 
@@ -175,6 +193,8 @@ public sealed class InferenceSettingsEditor : UserControl
                 if (step >= 0) this.stepIndex = step;
             }
             this.Changed();
+            // A refused save marks each issue's field and brings the first field with an error into view.
+            if (result.State == SetupCommitState.Invalid) this.BringFirstIssueIntoView();
             this.CommitCompleted?.Invoke(this, result);
         }
         return result;
@@ -188,6 +208,8 @@ public sealed class InferenceSettingsEditor : UserControl
         this.attached = true;
         if (this.statusSource is not null) this.statusSource.StatusChanged += this.OnStatusChanged;
         this.Changed();
+        // On attach in the form layout the editor reads the cached model list once, then redraws.
+        if (this.UsesForm && !this.modelsLoaded) _ = this.LoadModelsOnceAsync();
     }
 
     /// <inheritdoc />
@@ -246,7 +268,8 @@ public sealed class InferenceSettingsEditor : UserControl
             layout.Children.Add(this.stepRegion);
             if (this.SupplementaryContent is { } supplementary) layout.Children.Add(supplementary);
             layout.Children.Add(this.issuesRegion);
-            layout.Children.Add(this.interactionRegion);
+            // In the form layout the interaction region sits at the interaction group's end inside the form.
+            if (!this.UsesForm) layout.Children.Add(this.interactionRegion);
             layout.Children.Add(this.tailRegion);
             this.Content = layout;
         }
@@ -286,26 +309,30 @@ public sealed class InferenceSettingsEditor : UserControl
         }
         this.headRegion.Content = head;
         this.headRegion.IsVisible = head.Children.Count > 0;
-        this.RenderStep();
+        if (this.UsesForm) this.RenderForm();
+        else this.RenderStep();
         SetupIssue[] issues = this.VisibleIssues;
         StackPanel list = new() { Spacing = 4 };
         list.Classes.Add("inference-settings-issues");
         foreach (SetupIssue issue in issues) list.Children.Add(SetupFieldInput.Text(issue.Message));
         this.issuesRegion.Content = list;
         this.issuesRegion.IsVisible = issues.Length > 0;
-        SetupStep? step = this.CurrentStep;
+        // The form has no current step; its blocks carry their own actions.
+        SetupStep? step = this.UsesForm ? null : this.CurrentStep;
         bool checklist = this.ShowsChecklist(step);
         SetupActionDescriptor[] stepActions = [.. this.StepActions(step)];
         SetupActionDescriptor? signIn = stepActions.FirstOrDefault(action => action.Purpose == SetupActionPurpose.Authenticate);
+        SetupActionDescriptor? signOut = stepActions.FirstOrDefault(action => action.Purpose == SetupActionPurpose.SignOut);
         // The checklist draws the prerequisite itself when the step has no sign-in action of its own.
         bool prerequisiteInChecklist = checklist && signIn is null && this.settings.Interaction is SetupExternalPrerequisite;
         this.RenderInteraction();
         this.interactionRegion.IsVisible = this.settings.Interaction is not null && !prerequisiteInChecklist;
         StackPanel tail = new() { Spacing = 24 };
-        if (checklist) tail.Children.Add(this.Checklist(step!, stepActions, signIn));
-        // The checklist draws its sign-in action, and for a step without one its check; a test with a shown result offers "Test again".
-        SetupActionDescriptor[] tailActions = [.. stepActions.Where(action => !(checklist && (action.Purpose == SetupActionPurpose.Authenticate
-            || signIn is null && action.Purpose == SetupActionPurpose.CheckPrerequisites))
+        if (checklist) tail.Children.Add(this.Checklist(step!, stepActions, signIn, signOut));
+        else if (signIn is not null) tail.Children.Add(SignInControl.Create(signIn, signOut, this.Busy, this.RunActionAsync));
+        // The sign-in control draws its actions, and the checklist draws the check when there is no sign-in.
+        SetupActionDescriptor[] tailActions = [.. stepActions.Where(action => action.Purpose is not SetupActionPurpose.Authenticate and not SetupActionPurpose.SignOut
+            && !(checklist && signIn is null && action.Purpose == SetupActionPurpose.CheckPrerequisites)
             && !(this.actionResult is not null && this.resultAction?.Id == action.Id && action.Purpose == SetupActionPurpose.Test))];
         if (tailActions.Length > 0) tail.Children.Add(this.Actions(tailActions));
         if (this.progress is { } current)
@@ -325,10 +352,14 @@ public sealed class InferenceSettingsEditor : UserControl
         if (this.commitResult is { } commit) tail.Children.Add(SetupFieldInput.Text(commit.Issues is { Count: > 0 } refused ? refused[0].Message : Describe(commit.State)));
         WrapPanel navigation = new() { ItemSpacing = 12, LineSpacing = 8 };
         navigation.Classes.Add("inference-settings-navigation");
-        if (this.StepNavigation && this.stepIndex > 0) navigation.Children.Add(Enabled(Button("Back", "ghost", this.PreviousStep), !this.Busy));
-        if (this.StepNavigation && this.stepIndex < this.Steps.Count - 1) navigation.Children.Add(Enabled(Button("Next", "primary", this.NextStep), !this.Busy));
-        if (this.ShowSaveButton && this.stepIndex >= this.Steps.Count - 1)
-            navigation.Children.Add(Enabled(Button("Save settings", "primary", async () => await this.SaveAsync()), this.State.CanSave));
+        // The form has no steps to walk; its host saves through SaveAsync and places its own navigation.
+        if (!this.UsesForm)
+        {
+            if (this.StepNavigation && this.stepIndex > 0) navigation.Children.Add(Enabled(Button("Back", "ghost", this.PreviousStep), !this.Busy));
+            if (this.StepNavigation && this.stepIndex < this.Steps.Count - 1) navigation.Children.Add(Enabled(Button("Next", "primary", this.NextStep), !this.Busy));
+            if (this.ShowSaveButton && this.stepIndex >= this.Steps.Count - 1)
+                navigation.Children.Add(Enabled(Button("Save settings", "primary", async () => await this.SaveAsync()), this.State.CanSave));
+        }
         if (navigation.Children.Count > 0) tail.Children.Add(navigation);
         this.tailRegion.Content = tail;
         this.tailRegion.IsVisible = tail.Children.Count > 0;
@@ -341,7 +372,7 @@ public sealed class InferenceSettingsEditor : UserControl
     {
         SetupStep? step = this.CurrentStep;
         string shape = step is null ? string.Empty : this.stepIndex + "\n" + string.Join("\n", step.Sections.Select(section => section.Title + ":"
-            + string.Join(",", section.Fields.Where(field => field.Description.IsVisible).Select(field => field.Description.Id + "#" + field.GetType().Name)))) + "\n" + this.Busy;
+            + string.Join(",", section.Fields.Where(field => field.Description.IsVisible).Select(field => field.Description.Id + "#" + field.GetType().Name))));
         HashSet<string> live = new(StringComparer.Ordinal);
         if (shape != this.stepShape || step is null)
         {
@@ -361,6 +392,93 @@ public sealed class InferenceSettingsEditor : UserControl
             this.fields[gone].Release();
             this.fields.Remove(gone);
         }
+    }
+
+    // The form's redraw key is the block, group and field ids, never Busy; a redraw updates the existing views in place.
+    private void RenderForm()
+    {
+        SetupForm? form = this.settings.EditForm;
+        string shape = form is null ? string.Empty : string.Join("\n", form.Blocks.Select(block => block.Id + ":"
+            + string.Join(",", block.Groups.Select(group => group.Section.Id + ":"
+                + string.Join(",", group.Section.Fields.Where(field => field.Description.IsVisible).Select(field => field.Description.Id + "#" + field.GetType().Name))))));
+        HashSet<string> live = new(StringComparer.Ordinal);
+        if (shape != this.formShape || form is null)
+        {
+            this.formShape = shape;
+            this.stepRegion.Content = form is null ? null : this.Form(form, live);
+        }
+        else
+        {
+            foreach (SetupField field in form.Blocks.SelectMany(block => block.Groups).SelectMany(group => group.Section.Fields)
+                     .Where(field => field.Description.IsVisible && field is not SetupInstallStatusField))
+            {
+                live.Add(field.Description.Id);
+                if (this.fields.TryGetValue(field.Description.Id, out SetupFieldInput? view)) view.Update(field, this.editVersion, this.AllIssues, this.Busy);
+            }
+        }
+        foreach (string gone in this.fields.Keys.Where(id => !live.Contains(id)).ToArray())
+        {
+            this.fields[gone].Release();
+            this.fields.Remove(gone);
+        }
+        if (form is not null)
+            foreach (SetupFormBlock block in form.Blocks)
+                if (this.formActions.TryGetValue(block.Id, out ContentControl? region))
+                    region.Content = this.Actions(block.ActionIds.Select(id => this.settings.Actions.FirstOrDefault(action => action.Id == id))
+                        .OfType<SetupActionDescriptor>());
+    }
+
+    // One edit form: each block's title and description, its groups, and the block's actions at its end.
+    private StackPanel Form(SetupForm form, HashSet<string> live)
+    {
+        StackPanel view = new() { Spacing = 18 };
+        view.Classes.Add("inference-settings-form");
+        this.formActions.Clear();
+        foreach (SetupFormBlock block in form.Blocks)
+        {
+            StackPanel blockView = new() { Spacing = 12 };
+            blockView.Children.Add(SetupFieldInput.Text(block.Title, "h3"));
+            if (!string.IsNullOrWhiteSpace(block.Description)) blockView.Children.Add(SetupFieldInput.Text(block.Description));
+            foreach (SetupFormGroup group in block.Groups) blockView.Children.Add(this.FormGroup(group, live));
+            ContentControl actionRegion = new();
+            this.formActions[block.Id] = actionRegion;
+            blockView.Children.Add(actionRegion);
+            view.Children.Add(blockView);
+        }
+        return view;
+    }
+
+    // One form group: its section title as a subheading (none when the section has no title), its slots and fields,
+    // and the interaction region at its end when the group asks for it.
+    private Control FormGroup(SetupFormGroup group, HashSet<string> live)
+    {
+        StackPanel body = new() { Spacing = 14 };
+        body.Classes.Add("inference-settings-fields");
+        foreach (SetupFormSlot slot in this.FormSlots.Where(slot => slot.GroupId == group.Section.Id && slot.AtStart))
+        {
+            Detach(slot.Content);
+            body.Children.Add(slot.Content);
+        }
+        foreach (SetupField field in group.Section.Fields.Where(field => field.Description.IsVisible)) body.Children.Add(this.Field(field, live));
+        foreach (SetupFormSlot slot in this.FormSlots.Where(slot => slot.GroupId == group.Section.Id && !slot.AtStart))
+        {
+            Detach(slot.Content);
+            body.Children.Add(slot.Content);
+        }
+        StackPanel column = new() { Spacing = 12 };
+        if (!string.IsNullOrWhiteSpace(group.Section.Title)) column.Children.Add(SetupFieldInput.Text(group.Section.Title, "h4"));
+        column.Children.Add(body);
+        if (group.Interaction)
+        {
+            Detach(this.interactionRegion);
+            column.Children.Add(this.interactionRegion);
+        }
+        if (group.Section.IsAdvanced) return this.Advanced(group.Section.Id + "/" + group.Section.Title, group.Section.Title, column, this.HasErrors(group.Section));
+        StackPanel section = new() { Spacing = 12 };
+        section.Classes.Add("inference-settings-section");
+        global::Avalonia.Automation.AutomationProperties.SetName(section, group.Section.Title);
+        section.Children.Add(column);
+        return section;
     }
 
     // The interaction is rebuilt only when it changes or the editor's busy state changes. A device code is copied to
@@ -480,7 +598,8 @@ public sealed class InferenceSettingsEditor : UserControl
         string id = field.Description.Id;
         live.Add(id);
         if (!this.fields.TryGetValue(id, out SetupFieldInput? view))
-            this.fields[id] = view = new SetupFieldInput(field, this.settings, this.manager, this.host, this.inputs, this.OnFieldEditedAsync, chosen: this.OnChoiceChosenAsync);
+            this.fields[id] = view = new SetupFieldInput(field, this.settings, this.manager, this.host, this.inputs, this.OnFieldEditedAsync, chosen: this.OnChoiceChosenAsync,
+                switches: this.Switches, notice: this.Notify);
         Detach(view);
         view.Update(field, this.editVersion, this.AllIssues, this.Busy);
         return view;
@@ -570,7 +689,7 @@ public sealed class InferenceSettingsEditor : UserControl
     private bool ShowsChecklist(SetupStep? step) => this.settings.Status.Installed.IsApplicable
         && this.StepActions(step).Any(action => action.Purpose == SetupActionPurpose.CheckPrerequisites);
 
-    private StackPanel Checklist(SetupStep step, SetupActionDescriptor[] stepActions, SetupActionDescriptor? signIn)
+    private StackPanel Checklist(SetupStep step, SetupActionDescriptor[] stepActions, SetupActionDescriptor? signIn, SetupActionDescriptor? signOut)
     {
         StackPanel view = new() { Spacing = 8 };
         view.Classes.Add("inference-settings-checklist");
@@ -586,13 +705,7 @@ public sealed class InferenceSettingsEditor : UserControl
             false => "Not installed",
             null => "Not checked yet",
         }, "inference-settings-checklist-item"));
-        if (Known(status.Authenticated) == true) view.Children.Add(SetupFieldInput.Text("✓ Signed in", "inference-settings-checklist-item"));
-        else if (signIn is not null)
-        {
-            Button button = Enabled(Button(signIn.DisplayName, "primary", () => this.RunActionAsync(signIn)), !this.Busy && signIn.IsEnabled);
-            button.HorizontalAlignment = HorizontalAlignment.Left;
-            view.Children.Add(button);
-        }
+        if (signIn is not null) view.Children.Add(SignInControl.Create(signIn, signOut, this.Busy, this.RunActionAsync));
         else if (this.settings.Interaction is SetupExternalPrerequisite prerequisite)
         {
             view.Children.Add(SetupFieldInput.Text(prerequisite.Instructions));
@@ -662,6 +775,31 @@ public sealed class InferenceSettingsEditor : UserControl
         }
     }
 
+    // The models table raises switch messages through the editor's notice event.
+    private void Notify(SetupNotice notice) => this.Notice?.Invoke(this, notice);
+
+    // The form's one model-list read on attach: the cached list, stored into the settings and drawn.
+    private async Task LoadModelsOnceAsync()
+    {
+        if (this.modelsLoaded) return;
+        this.modelsLoaded = true;
+        try
+        {
+            Task<SetupEditResult> loading = this.manager.LoadModelsAsync(this.settings, refresh: false, CancellationToken.None);
+            this.Changed();
+            SetupEditResult result = await loading;
+            if (!this.closed) await this.OnFieldEditedAsync(result);
+        }
+        catch (Exception) { if (!this.closed) this.Changed(); }
+    }
+
+    // The first error's field, scrolled into view after a refused save.
+    private void BringFirstIssueIntoView()
+    {
+        SetupIssue? first = this.AllIssues.FirstOrDefault(issue => issue.Severity == SetupIssueSeverity.Error && issue.FieldId is not null);
+        if (first is not null && this.fields.TryGetValue(first.FieldId!, out SetupFieldInput? view)) view.BringIntoView();
+    }
+
     private Task OnFieldEditedAsync(SetupEditResult result)
     {
         this.commitResult = null;
@@ -698,33 +836,42 @@ public sealed class InferenceSettingsEditor : UserControl
 
     private async Task RunActionAsync(SetupActionDescriptor action)
     {
+        if (this.closed || this.Busy || !action.IsEnabled) return;
+        this.running = true;
+        this.Changed();
         bool authorized;
         try { authorized = await this.host.AuthorizeAsync(action.DisplayName, action.SideEffects); }
         catch (Exception error)
         {
+            this.running = false;
             this.actionResult = Failed("authorization-failed", "The host could not authorize the action", error);
             this.Changed();
             return;
         }
-        if (!authorized || this.closed) return;
+        if (!authorized || this.closed)
+        {
+            this.running = false;
+            if (!this.closed) this.Changed();
+            return;
+        }
         using CancellationTokenSource cancellation = new();
         this.actionCancellation = cancellation;
         this.progress = null;
         this.actionResult = null;
         this.resultAction = action;
-        this.running = true;
         this.Changed();
-        Progress<SetupProgress> reported = new(value => Dispatcher.UIThread.Post(() =>
+        CoalescedProgress reported = new(value =>
         {
             if (this.closed) return;
             this.progress = value;
             this.Render();
-        }));
+        });
         try { this.actionResult = await this.host.ExecuteAsync(this.manager, this.settings, action, reported, cancellation.Token); }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { this.actionResult = new(SetupActionState.Cancelled); }
         catch (Exception error) { this.actionResult = Failed("action-failed", "The host could not run the action", error); }
         finally
         {
+            this.progress = reported.Complete() ?? this.progress;
             if (ReferenceEquals(this.actionCancellation, cancellation)) this.actionCancellation = null;
             this.running = false;
         }
@@ -734,6 +881,14 @@ public sealed class InferenceSettingsEditor : UserControl
         this.inputs.Reconcile(this.settings);
         if (this.validation.Issues.Count > 0) this.validation = this.settings.Validate();
         this.Changed();
+        // A completed action with no issues is a passing result: the host shows the result line's text as a toast.
+        if (this.actionResult is { State: SetupActionState.Completed, Issues: not { Count: > 0 } } completed)
+        {
+            string text = this.resultAction?.Purpose == SetupActionPurpose.Test && completed.Elapsed is { } elapsed
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Test reply received in {elapsed.TotalSeconds:0.0} s")
+                : completed.Message ?? Describe(completed.State);
+            this.Notice?.Invoke(this, new SetupNotice(action.DisplayName, text, SetupNoticeLevel.Success));
+        }
         // A completed sign-in is checked again, so the checklist shows the signed-in tool.
         if (action.Purpose is SetupActionPurpose.Authenticate or SetupActionPurpose.ContinueAuthentication
             && this.actionResult?.State == SetupActionState.Completed && this.ShowsChecklist(this.CurrentStep))
@@ -807,6 +962,51 @@ public sealed class InferenceSettingsEditor : UserControl
         return chip;
     }
 
+    // Progress can arrive faster than the UI can redraw. Keep only the latest value until the queued redraw runs.
+    private sealed class CoalescedProgress(Action<SetupProgress> display) : IProgress<SetupProgress>
+    {
+        private readonly Lock gate = new();
+        private SetupProgress? latest;
+        private bool queued;
+        private bool completed;
+
+        public void Report(SetupProgress value)
+        {
+            lock (this.gate)
+            {
+                if (this.completed) return;
+                this.latest = value;
+                if (this.queued) return;
+                this.queued = true;
+            }
+            Dispatcher.UIThread.Post(this.Flush);
+        }
+
+        public SetupProgress? Complete()
+        {
+            lock (this.gate)
+            {
+                this.completed = true;
+                SetupProgress? value = this.latest;
+                this.latest = null;
+                return value;
+            }
+        }
+
+        private void Flush()
+        {
+            SetupProgress? value;
+            lock (this.gate)
+            {
+                this.queued = false;
+                if (this.completed) return;
+                value = this.latest;
+                this.latest = null;
+            }
+            if (value is not null) display(value);
+        }
+    }
+
     private static string Describe(SetupActionState state) => state switch
     {
         SetupActionState.Completed => "Done.",
@@ -826,3 +1026,41 @@ public sealed class InferenceSettingsEditor : UserControl
         _ => "It is not known whether the settings were saved. Open them again to check.",
     };
 }
+
+/// <summary>A host control placed in a form group: at its start, or at its end.</summary>
+/// <param name="GroupId">The identifier of the group that holds the slot.</param>
+/// <param name="AtStart">True places the control before the group's fields, false after them.</param>
+/// <param name="Content">The host's control.</param>
+public sealed record SetupFormSlot(string GroupId, bool AtStart, Control Content);
+
+/// <summary>The host's switches for the models table's On column: read for named models, set for the rows a change names.</summary>
+/// <param name="Read">Reads the switches of the named models; null when none is known.</param>
+/// <param name="Set">Turns the named models on or off; returns what the person is told when the change was not written, or null.</param>
+public sealed record ModelSwitches(
+    Func<IReadOnlyList<string>, CancellationToken, Task<ModelSwitchReading?>> Read,
+    Func<IReadOnlyList<string>, bool, CancellationToken, Task<string?>> Set);
+
+/// <summary>A connection's state and the named model switches.</summary>
+/// <param name="ConnectionOn">True when the connection is on.</param>
+/// <param name="Models">The named models and their switch states.</param>
+public sealed record ModelSwitchReading(bool ConnectionOn, IReadOnlyDictionary<string, ModelSwitchState> Models);
+
+/// <summary>One model's switch state.</summary>
+/// <param name="On">True when the model's switch is on.</param>
+/// <param name="Effective">False when the model or its connection is off, so its On shows faded.</param>
+public sealed record ModelSwitchState(bool On, bool Effective);
+
+/// <summary>How a setup notice reads.</summary>
+public enum SetupNoticeLevel
+{
+    /// <summary>The action passed.</summary>
+    Success,
+    /// <summary>The change was not made, or needs the person's attention.</summary>
+    Warning,
+}
+
+/// <summary>A passing action result or a switch message for the host to show as a toast.</summary>
+/// <param name="Title">The notice's title, such as the action's display name.</param>
+/// <param name="Message">The notice's text.</param>
+/// <param name="Level">How the notice reads.</param>
+public sealed record SetupNotice(string Title, string Message, SetupNoticeLevel Level);

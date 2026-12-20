@@ -20,7 +20,21 @@ internal interface ILlmClient
         LlmChatRequest request,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<LlmModel>> ListModelsAsync(
+    Task<LlmModelListing> ListModelsAsync(
         LlmConnection connection,
         CancellationToken cancellationToken = default);
+
+    /// <summary>The request settings this client applies to <paramref name="modelId"/>'s agent turns on this connection
+    /// when the turn sets no sampling or output cap: the seven required names first, then any other it sends.</summary>
+    /// <gotcha>A description, not a capture: it reads only the connection and the client's own rules, and calls no
+    /// provider.</gotcha>
+    IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId);
+}
+
+/// <summary>The selected adapter's own-reservation release capability.</summary>
+internal interface ILlmModelReservationClient
+{
+    /// <summary>Releases only the admitted caller's hold and reports the actual public model state.</summary>
+    Task<LlmModelReleaseResult> ReleaseModelAsync(LlmConnection connection, string modelId,
+        CancellationToken cancellationToken);
 }

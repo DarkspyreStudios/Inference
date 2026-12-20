@@ -12,8 +12,13 @@ internal sealed class ManagedLlmAgentClient<TClient>(TClient client, LlmProvider
 {
     public LlmTransport Transport => client.Transport;
 
+    /// <summary>Delegates to the chat client's own description.</summary>
+    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId) =>
+        client.DescribeRequestSettings(connection, modelId);
+
     public async Task<ILlmAgentSession> StartSessionAsync(
-        string connectionId, LlmConnection connection, LlmAgentSessionOptions options, CancellationToken cancellationToken = default)
+        string connectionId, LlmConnection connection, LlmAgentSessionOptions options, LiveConnection live,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         using var opening = providers.EnterManagedOpening(cancellationToken);
@@ -40,9 +45,9 @@ internal sealed class ManagedLlmAgentClient<TClient>(TClient client, LlmProvider
         connection = await providers.PrepareManagedConnectionAsync(connectionId, connection, client, Preflight, opening.Token).ConfigureAwait(false);
         Fence();
         string scope = ProviderContinuationStateCodec.Scope(connection);
-        return await ManagedAgentSession.CreateAsync(connectionId, connection, options, connection.Catalog ?? [], client,
+        return await ManagedAgentSession.CreateAsync(connectionId, connection, options, client,
             (request, token) => providers.StreamAgentAsync(connectionId, request, scope, token),
-            model => client.GetCapabilities(connection, model), learned, openingFence: Fence,
+            (current, model) => client.GetCapabilities(current, model), live, learned, openingFence: Fence,
             providerCompaction: client as ILlmProviderCompaction, retryPolicy: client as ILlmStepRetryPolicy,
             sessionHostedTools: client as ILlmSessionHostedTools, cancellationToken: opening.Token).ConfigureAwait(false);
     }

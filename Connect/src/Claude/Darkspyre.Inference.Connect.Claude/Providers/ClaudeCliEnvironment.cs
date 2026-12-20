@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
+using Darkspyre.Inference.Common.LLM;
+using Darkspyre.Inference.Connect.LLM.Internal;
 
 namespace Darkspyre.Inference.Connect.LLM.Providers;
 
@@ -23,9 +26,27 @@ internal static class ClaudeCliEnvironment
     internal static string AccountToken(LlmCredential? credential) =>
         HasAccountToken(credential)
             ? credential!.OAuth!.AccessToken
-            : throw new LlmProviderException(
-                "This Claude connection is not signed in. Sign in to a Claude account in Settings, Providers.",
-                LlmTransport.AnthropicClaudeCli, HttpStatusCode.Unauthorized, providerCode: "claude_sign_in_required");
+            : throw SignInRequired("This Claude connection is not signed in. Sign in to a Claude account in Settings, Providers.");
+
+    /// <summary>True when one line of CLI output reports that the account did not accept the connection's token.</summary>
+    internal static bool SignInRejected(JsonElement line)
+    {
+        if (line.ValueKind != JsonValueKind.Object) return false;
+        string? type = LlmJson.GetString(line, "type");
+        if (type == "assistant") return LlmJson.GetString(line, "error") == "authentication_failed";
+        return type is null or "result"
+            && line.TryGetProperty("is_error", out JsonElement isError) && isError.ValueKind == JsonValueKind.True
+            && line.TryGetProperty("api_error_status", out JsonElement status)
+            && status.ValueKind == JsonValueKind.Number && status.TryGetInt32(out int code) && code == 401;
+    }
+
+    /// <summary>The failure for a refused sign-in: the same status and code as a connection with no token.</summary>
+    internal static LlmProviderException SignInRejectedFailure(string detail, LlmUsage? usage = null) =>
+        SignInRequired("Claude did not accept this connection's sign-in. Sign in again in the connection's settings." + detail, usage);
+
+    private static LlmProviderException SignInRequired(string message, LlmUsage? usage = null) =>
+        new(message, LlmTransport.AnthropicClaudeCli, HttpStatusCode.Unauthorized, providerCode: "claude_sign_in_required")
+        { Usage = usage };
 
     /// <summary>Runs the CLI child as the account of <paramref name="accountToken"/>.</summary>
     internal static void Apply(ProcessStartInfo start, string accountToken)

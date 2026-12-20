@@ -218,7 +218,8 @@ public sealed record SetupChoice(string Value, string DisplayName, string? Descr
 /// <param name="Search">Search text that filters the options; empty matches every option.</param>
 /// <param name="Continuation">Token from the previous page's <see cref="SetupChoicePage.Continuation"/>, or null for the first page.</param>
 /// <param name="PageSize">Most options to return.</param>
-public sealed record SetupChoiceQuery(string Search = "", string? Continuation = null, int PageSize = 50);
+/// <param name="Refresh">True asks the source to read its options again; false serves what it already holds.</param>
+public sealed record SetupChoiceQuery(string Search = "", string? Continuation = null, int PageSize = 50, bool Refresh = false);
 /// <summary>Outcome of a choice query.</summary>
 public enum SetupChoiceState { /** <summary>The query returned its page.</summary> */ Completed, /** <summary>The field is not an enabled, visible choice field.</summary> */ Unavailable, /** <summary>The choices could not be retrieved.</summary> */ Failed, /** <summary>The caller cancelled the query.</summary> */ Cancelled }
 /// <summary>One page of a choice field's options.</summary>
@@ -308,4 +309,137 @@ public sealed class SetupRepeatableGroupField(
     private bool CanEdit => !Description.IsReadOnly && Description.IsEnabled && Description.IsVisible;
     private SetupEditResult Unavailable => new(SetupEditState.Invalid,
         [new("field-unavailable", "This group cannot be edited.", Description.Id)]);
+}
+
+/// <summary>How far a table's model-list read has come.</summary>
+public enum SetupModelListingState
+{
+    /// <summary>The list has not been read.</summary>
+    NotLoaded,
+    /// <summary>The list is being read.</summary>
+    Loading,
+    /// <summary>The list was read.</summary>
+    Loaded,
+    /// <summary>The list could not be read.</summary>
+    Failed
+}
+
+/// <summary>The state of the model list a table shows.</summary>
+/// <param name="State">How far the read has come.</param>
+/// <param name="Message">The failure's message, or null when the list loaded or has not been read.</param>
+public sealed record SetupModelListing(SetupModelListingState State, string? Message);
+
+/// <summary>One model of a table.</summary>
+/// <param name="ModelId">The model's identifier.</param>
+/// <param name="DisplayName">The name shown to the user.</param>
+/// <param name="Listed">False for a model kept only because it has a saved value or is the default.</param>
+/// <param name="IsDefault">True for the row whose identifier is the connection's model.</param>
+/// <param name="ContextLimit">The row's context-limit choice.</param>
+/// <param name="ThinkingCap">The row's thinking-cap choice.</param>
+/// <param name="Values">The six kept request values (temperature, top-p, top-k, the two penalties and maximum output tokens), each null when unset. The context length and thinking cap are read from their choices.</param>
+/// <param name="Switches">The row's support switches by switch name, each Default when unset; empty when the model offers no capability controls.</param>
+/// <param name="ReasoningLevels">The kebab-case names of the levels the model offers in place of the catalog's, or null when the catalog's levels apply.</param>
+public sealed record SetupModelRow(string ModelId, string DisplayName, bool Listed, bool IsDefault,
+    SetupLimitChoice ContextLimit, SetupLimitChoice ThinkingCap,
+    IReadOnlyDictionary<SetupModelValue, double?> Values,
+    IReadOnlyDictionary<string, SetupSupport> Switches,
+    IReadOnlyList<string>? ReasoningLevels);
+
+/// <summary>A number a model's row keeps.</summary>
+public enum SetupModelValue
+{
+    /// <summary>The model's context length in tokens.</summary>
+    ContextLength,
+    /// <summary>The most tokens the model may think per request.</summary>
+    ThinkingCap,
+    /// <summary>The temperature a request carries when the caller sets none.</summary>
+    Temperature,
+    /// <summary>The top_p a request carries when the caller sets none.</summary>
+    TopP,
+    /// <summary>The top_k a request carries when the caller sets none.</summary>
+    TopK,
+    /// <summary>The presence penalty a request carries when the caller sets none.</summary>
+    PresencePenalty,
+    /// <summary>The frequency penalty a request carries when the caller sets none.</summary>
+    FrequencyPenalty,
+    /// <summary>The output token cap a request carries when the caller sets none.</summary>
+    MaxOutputTokens
+}
+
+/// <summary>A model's override of one support switch.</summary>
+public enum SetupSupport
+{
+    /// <summary>No override: the adapter's own value applies.</summary>
+    Default,
+    /// <summary>The model is treated as supporting the capability.</summary>
+    Supported,
+    /// <summary>The model is treated as not supporting the capability.</summary>
+    Unsupported
+}
+
+/// <summary>One change to one cell of a model's row, as text.</summary>
+/// <param name="ModelId">The model whose row changes.</param>
+/// <param name="Cell">The cell's name: <c>default</c>, <c>context-length</c>, <c>thinking-cap</c>, <c>temperature</c>,
+/// <c>top-p</c>, <c>top-k</c>, <c>presence-penalty</c>, <c>frequency-penalty</c>, <c>max-output-tokens</c>, a
+/// <c>supports-</c> switch name or <c>reasoning-levels</c>.</param>
+/// <param name="Value">The new value as text, or null to clear the cell. A number is invariant-culture text; a switch is
+/// <c>default</c>, <c>supported</c> or <c>unsupported</c>; <c>reasoning-levels</c> is <c>default</c> for the catalog's levels,
+/// the empty text for none, or comma-separated level names; <c>default</c> is <c>true</c>.</param>
+public sealed record SetupModelEdit(string ModelId, string Cell, string? Value);
+
+/// <summary>A row's dropdown: the selected value, the first entry's label and the options after it.</summary>
+/// <param name="Value">The selected value, or null when the first entry is selected.</param>
+/// <param name="DefaultLabel">The first entry's label.</param>
+/// <param name="Options">The options after the first entry.</param>
+public sealed record SetupLimitChoice(long? Value, string DefaultLabel, IReadOnlyList<SetupLimitOption> Options);
+
+/// <summary>One option of a row's dropdown.</summary>
+/// <param name="Value">The value stored when the option is chosen.</param>
+/// <param name="Label">The label shown to the user.</param>
+public sealed record SetupLimitOption(long Value, string Label);
+
+/// <summary>A connection's models as one table of choices and request values.</summary>
+/// <param name="description">Identity and presentation state of the field.</param>
+/// <param name="listing">The state of the model list the table shows.</param>
+/// <param name="rows">The rows in display order.</param>
+/// <param name="showsContextLimit">True when rows show a context-limit dropdown.</param>
+/// <param name="showsThinkingCap">True when rows show a thinking-cap dropdown.</param>
+/// <param name="setDefault">Makes one model the connection's model.</param>
+/// <param name="setValue">Sets or clears one number of one model; null clears it.</param>
+/// <param name="setSwitch">Sets or clears one support switch of one model, by switch name.</param>
+/// <param name="setReasoningLevels">Replaces one model's reasoning levels by kebab-case name; null selects the catalog's levels and an empty list offers none.</param>
+/// <param name="apply">Applies a batch of cell edits all or nothing, with the same checks as the setters above.</param>
+public sealed class SetupModelTableField(
+    SetupFieldDescription description, SetupModelListing listing, IReadOnlyList<SetupModelRow> rows,
+    bool showsContextLimit, bool showsThinkingCap,
+    Func<string, SetupEditResult> setDefault,
+    Func<string, SetupModelValue, double?, SetupEditResult> setValue,
+    Func<string, string, SetupSupport, SetupEditResult> setSwitch,
+    Func<string, IReadOnlyList<string>?, SetupEditResult> setReasoningLevels,
+    Func<IReadOnlyList<SetupModelEdit>, SetupEditResult> apply) : SetupField(description)
+{
+    /// <summary>The state of the model list the table shows.</summary>
+    public SetupModelListing Listing { get; } = listing;
+    /// <summary>The rows in display order.</summary>
+    public IReadOnlyList<SetupModelRow> Rows { get; } = rows;
+    /// <summary>True when rows show a context-limit dropdown.</summary>
+    public bool ShowsContextLimit { get; } = showsContextLimit;
+    /// <summary>True when rows show a thinking-cap dropdown.</summary>
+    public bool ShowsThinkingCap { get; } = showsThinkingCap;
+    /// <summary>Makes <paramref name="modelId"/> the connection's model, or returns an invalid result when the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult SetDefault(string modelId) => CanEdit ? setDefault(modelId) : Unavailable;
+    /// <summary>Sets or clears one number of <paramref name="modelId"/>, or returns an invalid result when the value is out of range or the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult SetValue(string modelId, SetupModelValue name, double? value) => CanEdit ? setValue(modelId, name, value) : Unavailable;
+    /// <summary>Sets or clears one support switch of <paramref name="modelId"/>, or returns an invalid result when the switch is unknown or the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult SetSwitch(string modelId, string switchName, SetupSupport value) => CanEdit ? setSwitch(modelId, switchName, value) : Unavailable;
+    /// <summary>Replaces the reasoning levels of <paramref name="modelId"/>, or returns an invalid result when a name is unknown or the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult SetReasoningLevels(string modelId, IReadOnlyList<string>? levels) => CanEdit ? setReasoningLevels(modelId, levels) : Unavailable;
+    /// <summary>Applies <paramref name="edits"/> in order, all or nothing: the first edit that is refused restores the
+    /// table's state from before the call, including edits made earlier and not yet saved, and its result is returned. A
+    /// refusal also comes from an unknown cell or a value that is not text of the cell's kind. An exception from an edit
+    /// restores the state the same way and propagates. Returns an invalid result when the field is read-only, disabled or hidden.</summary>
+    public SetupEditResult Apply(IReadOnlyList<SetupModelEdit> edits) => CanEdit ? apply(edits) : Unavailable;
+    private bool CanEdit => !Description.IsReadOnly && Description.IsEnabled && Description.IsVisible;
+    private SetupEditResult Unavailable => new(SetupEditState.Invalid,
+        [new("field-unavailable", "This field cannot be edited.", Description.Id)]);
 }

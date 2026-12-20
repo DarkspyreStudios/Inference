@@ -1,6 +1,7 @@
 using Darkspyre.Inference.Common;
 using Darkspyre.Inference.Common.LLM;
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -10,7 +11,8 @@ namespace Darkspyre.Inference.Connect.LLM.Providers;
 
 /// <summary>OpenAI API transport, and any service at another endpoint that serves the same API.</summary>
 internal sealed class OpenAiResponsesLlmClient(HttpClient http)
-    : ResponsesLlmClientBase(http), ILlmCatalogCapabilities, IExternalLlmAuthenticationProbe, ILlmTextTokenizerClient
+    : ResponsesLlmClientBase(http), ILlmCatalogCapabilities, IExternalLlmAuthenticationProbe, ILlmTextTokenizerClient,
+        ILlmModelReservationClient
 {
     internal const string DefaultEndpoint = "https://api.openai.com/v1";
 
@@ -29,6 +31,22 @@ internal sealed class OpenAiResponsesLlmClient(HttpClient http)
     /// <summary>An OpenAI API model that does not reason gets no reasoning object (B4).</summary>
     protected override bool SendsReasoning(LlmProviderCapabilities capabilities) =>
         capabilities.SupportsReasoning != InferenceSupport.Unsupported;
+
+    /// <summary>Reports the model's thinking budget from its own override, using the same lookup and endpoint check the
+    /// payload uses, only for a non-OpenAI endpoint; a connection-wide budget is never reported.</summary>
+    public override IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId)
+    {
+        List<LlmRequestSetting> settings = [.. base.DescribeRequestSettings(connection, modelId)];
+        if (!OpenAiApiDefinition.Value.ServiceTiers!.IsDefaultOn(connection.Endpoint)
+            && LlmCapabilityOverrideLookup.ThinkingTokenBudget(connection, modelId) is { } budget)
+        {
+            int index = settings.FindIndex(setting => setting.Name == LlmRequestSettingNames.ThinkingBudget);
+            settings[index] = new(LlmRequestSettingNames.ThinkingBudget, budget.ToString(CultureInfo.InvariantCulture),
+                LlmRequestSettingSource.Model);
+        }
+
+        return settings;
+    }
 
     /// <summary>The OpenAI rate-limit headers of the response.</summary>
     protected override LlmAccountUsageSnapshot? ObserveAccountUsage(HttpResponseMessage response) =>
@@ -112,20 +130,41 @@ internal sealed class OpenAiResponsesLlmClient(HttpClient http)
     }
 
     /// <summary>The service's listing; on OpenAI's endpoint a model without a window takes its published limits (B6).</summary>
-    public override async Task<IReadOnlyList<LlmModel>> ListModelsAsync(LlmConnection connection,
+    public override async Task<LlmModelListing> ListModelsAsync(LlmConnection connection,
         CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<LlmModel> listed = await base.ListModelsAsync(connection, cancellationToken).ConfigureAwait(false);
+        ArbiterModelReservations.ValidateConfiguredHeaders(Http, connection);
+        LlmModelListing listing = await base.ListModelsAsync(connection, cancellationToken).ConfigureAwait(false);
         bool openAi = OpenAiApiDefinition.Value.ServiceTiers!.IsDefaultOn(connection.Endpoint);
-        return [.. listed.Select(model =>
+        return listing with { Models = [.. listing.Models.Select(model =>
         {
             if (openAi && model.MaxContextTokens is null && OpenAiModelProfiles.Get(model.Id) is { ContextWindow: { } window } profile)
                 model = model with { MaxContextTokens = window, MaxOutputTokens = profile.MaxOutputTokens };
             // A context length set on the connection is the model's limit (5.11); this is the one place it is applied.
             return LlmCapabilityOverrideLookup.ContextLength(connection, model.Id) is { } length
                 ? model with { MaxContextTokens = length } : model;
-        })];
+        })] };
     }
+
+    /// <inheritdoc />
+    protected override LlmModelListing ReadListing(JsonElement root, IReadOnlyList<LlmModel> models) =>
+        ArbiterModelReservations.ReadListing(root, models);
+
+    /// <inheritdoc />
+    protected override void ApplyRequestHeaders(HttpRequestMessage message, LlmConnection connection, LlmChatRequest request)
+    {
+        base.ApplyRequestHeaders(message, connection, request);
+        ArbiterModelReservations.ApplyClaim(Http, message, connection);
+    }
+
+    /// <inheritdoc />
+    protected override IEnumerable<string> AdditionalProtectedValues(LlmConnection connection) =>
+        connection.ModelOwner is { } owner ? [owner.Proof] : [];
+
+    /// <summary>Releases the admitted caller's reservation through this same configured HTTP client.</summary>
+    public Task<LlmModelReleaseResult> ReleaseModelAsync(LlmConnection connection, string modelId,
+        CancellationToken cancellationToken) =>
+        ArbiterModelReservations.ReleaseAsync(Http, connection, modelId, AdditionalProtectedValues(connection), cancellationToken);
 
     /// <summary>Tokenizes exact plain text through the explicitly configured native llama.cpp endpoint.</summary>
     public async Task<LlmTokenization> TokenizeAsync(LlmConnection connection, string modelId, string text,
@@ -135,6 +174,7 @@ internal sealed class OpenAiResponsesLlmClient(HttpClient http)
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
         ArgumentNullException.ThrowIfNull(text);
         EnsureTransport(connection);
+        ArbiterModelReservations.ValidateConfiguredHeaders(Http, connection);
         Uri endpoint = connection.LlamaCppTokenizationEndpoint
             ?? throw new NotSupportedException("This route does not implement plain-text tokenization.");
         if (!endpoint.IsAbsoluteUri || (endpoint.Scheme != Uri.UriSchemeHttp && endpoint.Scheme != Uri.UriSchemeHttps))
@@ -235,4 +275,17 @@ internal sealed class OpenAiResponsesLlmClient(HttpClient http)
     protected override bool ReasonsByDefault(LlmConnection connection, string modelId) =>
         OpenAiApiDefinition.Value.ServiceTiers!.IsDefaultOn(connection.Endpoint) && OpenAiModelProfiles.Get(modelId) is { Verified: true, IsReasoning: true };
 
+    /// <summary>Adds the model's thinking cap only for a non-OpenAI endpoint.</summary>
+    protected override JsonObject BuildPayload(LlmConnection connection, LlmChatRequest request,
+        LlmStructuredOutputEnforcement? enforcement, bool stream, LlmResourcePreparation? resources = null)
+    {
+        JsonObject payload = base.BuildPayload(connection, request, enforcement, stream, resources);
+        if (!OpenAiApiDefinition.Value.ServiceTiers!.IsDefaultOn(connection.Endpoint)
+            && request.ModelId is { } modelId
+            && LlmCapabilityOverrideLookup.ThinkingTokenBudget(connection, modelId) is { } budget)
+        {
+            payload["thinking_token_budget"] = budget;
+        }
+        return payload;
+    }
 }

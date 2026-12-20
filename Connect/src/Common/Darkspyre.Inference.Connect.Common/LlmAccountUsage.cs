@@ -44,6 +44,9 @@ public sealed record LlmQuotaWindow
     /// <summary>Provider meter or model identifier when the quota is scoped to one.</summary>
     public string? MeterId { get; init; }
 
+    /// <summary>Whether this limit applies now, or null when the provider did not report it.</summary>
+    public bool? IsActive { get; init; }
+
     /// <summary>Value from zero through one when the provider reports proportional usage.</summary>
     public double? UsedFraction { get; init; }
 

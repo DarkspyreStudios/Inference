@@ -63,7 +63,7 @@ public sealed class GrokTests
             """));
         var client = new GrokResponsesLlmClient(new HttpClient(handler), TimeProvider.System);
 
-        LlmModel model = Assert.Single(await client.ListModelsAsync(Connection()));
+        LlmModel model = Assert.Single((await client.ListModelsAsync(Connection())).Models);
 
         Assert.Equal("https://cli-chat-proxy.grok.com/v1/models", handler.Uri!.AbsoluteUri);
         Assert.Equal(("grok-4.7", "Grok 4.7", 256000L), (model.Id, model.DisplayName, model.MaxContextTokens));
@@ -145,9 +145,11 @@ public sealed class GrokTests
             : DirectCodexTests.Sse(DirectCodexTests.Completed));
         LlmConnection connection = Connection();
         var client = new GrokResponsesLlmClient(new HttpClient(handler), TimeProvider.System);
-        using var providers = new LlmProviderService(new Source(connection), [client], []);
-        var agents = new ManagedLlmAgentClient<GrokResponsesLlmClient>(client, providers, new());
-        await using ILlmAgentSession session = await agents.StartSessionAsync("grok", connection, new()
+        var source = new Source(connection);
+        using var providers = new LlmProviderService(source, [client], []);
+        var managed = new ManagedLlmAgentClient<GrokResponsesLlmClient>(client, providers, new());
+        using var agents = new LlmAgentProviderService(source, [managed], providers);
+        await using ILlmAgentSession session = await agents.StartSessionAsync("grok", new()
         {
             ModelId = "grok-4.7",
             HostedTools = [new LlmImageGenerationTool()],
@@ -266,9 +268,10 @@ public sealed class GrokTests
     {
         var client = new GrokResponsesLlmClient(new HttpClient(handler), time ?? TimeProvider.System);
         return ManagedAgentSession.CreateAsync("grok", connection, options ?? new() { ModelId = "grok-4.7" },
-            connection.Catalog ?? [], client,
+            client,
             (request, token) => providers is null ? client.StreamAsync(connection, request, token) : providers.StreamAgentAsync("grok", request, ProviderContinuationStateCodec.Scope(connection), token),
-            model => client.GetCapabilities(connection, model), learned ?? new(), retryPolicy: client, sessionHostedTools: client);
+            (current, model) => client.GetCapabilities(current, model), _ => Task.FromResult(connection),
+            learned ?? new(), retryPolicy: client, sessionHostedTools: client);
     }
 
     private static async Task<List<LlmAgentEvent>> Run(ILlmAgentSession session)

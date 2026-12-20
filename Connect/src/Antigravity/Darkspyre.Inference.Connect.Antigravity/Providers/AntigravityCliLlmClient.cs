@@ -49,6 +49,10 @@ internal sealed class AntigravityCliLlmClient(IAntigravityCliRunner runner, ILlm
     public LlmProviderCapabilities GetCapabilities(LlmConnection connection, string? modelId = null)
         => ResolveCapabilities(connection, modelId);
 
+    /// <summary>The Antigravity CLI chat client applies no connection request setting to a turn.</summary>
+    public IReadOnlyList<LlmRequestSetting> DescribeRequestSettings(LlmConnection connection, string modelId) =>
+        [.. LlmRequestSettingNames.Required.Select(name => new LlmRequestSetting(name, null, LlmRequestSettingSource.NotSent))];
+
     internal static LlmProviderCapabilities ResolveCapabilities(LlmConnection connection, string? modelId)
     {
         ValidateConnection(connection);
@@ -348,14 +352,14 @@ internal sealed class AntigravityCliLlmClient(IAntigravityCliRunner runner, ILlm
         };
     }
 
-    public async Task<IReadOnlyList<LlmModel>> ListModelsAsync(
+    public async Task<LlmModelListing> ListModelsAsync(
         LlmConnection connection,
         CancellationToken cancellationToken = default)
     {
         LlmProviderCapabilities capabilities = GetCapabilities(connection);
         if ((capabilities.SupportsModelListing == InferenceSupport.Unsupported))
         {
-            return [];
+            return new([], false, []);
         }
 
         AntigravityCliProcessResult result = await InvokeAsync(
@@ -378,7 +382,7 @@ internal sealed class AntigravityCliLlmClient(IAntigravityCliRunner runner, ILlm
                 providerCode: "antigravity_cli_no_models");
         }
 
-        return [new LlmModel("auto", "Auto (Antigravity CLI)", "Google"), .. models];
+        return new([new LlmModel("auto", "Auto (Antigravity CLI)", "Google"), .. models], false, []);
     }
 
     public async Task<ExternalAuthenticationState> CheckAuthenticationAsync(
