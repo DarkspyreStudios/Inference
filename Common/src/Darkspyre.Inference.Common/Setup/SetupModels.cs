@@ -227,7 +227,9 @@ public enum SetupActionPurpose
     /// <summary>Unloads the model.</summary>
     Unload,
     /// <summary>Stops the running process.</summary>
-    Stop
+    Stop,
+    /// <summary>Signs out: clears the saved sign-in from the draft. Save commits it as a credential Clear.</summary>
+    SignOut
 }
 
 /// <summary>Describes a setup action the user can run.</summary>

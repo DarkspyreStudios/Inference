@@ -236,6 +236,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     /// <summary>A required sign-in must complete or keep the saved credential. A connection that runs only on its own
     /// sign-in's token (<see cref="RequiresSignInToken"/>) needs that token; its command-line tool's own login does not count.</summary>
     protected override bool IsSignInSatisfied => _definition.SignIn is not { IsRequired: true }
+        || _original is not null && _credentialChange == SetupSecretEditKind.Clear && _draft.Credential is null
         || (RequiresSignInToken ? HasSignInToken : Status.Authenticated.Value == true
             || _credentialChange == SetupSecretEditKind.Keep && !string.IsNullOrEmpty(LlmCredential.Parse(_original?.Credential)?.Serialize()));
 
@@ -281,7 +282,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
             connectionStep with
             {
                 Sections = connectionSections.AsReadOnly(),
-                ActionIds = _definition.SignIn is { } signIn ? [signIn.ActionId, "check"] : ["check"]
+                ActionIds = _definition.SignIn is { } signIn ? [signIn.ActionId, "sign-out", "check"] : ["check"]
             },
             modelStep with { ActionIds = ["test"], Sections = [new("model", "Model", [ModelField()])] }
         ];
@@ -297,7 +298,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         return new(
         [
             new("connection", "Connection", null, groups.AsReadOnly(),
-                _definition.SignIn is { } signIn ? [signIn.ActionId, "check"] : ["check"]),
+                _definition.SignIn is { } signIn ? [signIn.ActionId, "sign-out", "check"] : ["check"]),
             new("models", "Models", null, [new(new("models", string.Empty, [ModelsTable()]))], ["test"])
         ]);
     }
@@ -1019,6 +1020,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         {
             actions.Add(new(signIn.ActionId, signIn.DisplayName, SetupActionPurpose.Authenticate,
                 SetupSideEffect.Network | SetupSideEffect.BrowserInteraction));
+            if (HasSignInToken && DeviceCode is null && BrowserAuthorization is null) actions.Add(SignOutAction);
         }
         if (DeviceCode is not null || BrowserAuthorization is not null)
         {
@@ -1043,6 +1045,9 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
 
     private static SetupActionDescriptor CancelAction { get; } =
         new("cancel-authorization", "Cancel authorization", SetupActionPurpose.CancelAuthentication, SetupSideEffect.None);
+
+    private static SetupActionDescriptor SignOutAction { get; } =
+        new("sign-out", "Sign out", SetupActionPurpose.SignOut, SetupSideEffect.None);
 
     /// <summary>Rebuilds <see cref="InferenceSettings.Interaction"/> from the sign-in in progress.</summary>
     internal void RefreshInteraction()
@@ -1104,6 +1109,20 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         DeviceCode = null; BrowserAuthorization = null; _callback = string.Empty;
         _callbackFieldId = string.Empty; CliPrerequisite = false; ApplePrerequisite = null;
         Interaction = null;
+    }
+
+    /// <summary>Clears the draft's sign-in; Save sends a credential Clear. The connection's other values stay.</summary>
+    internal void SignOut()
+    {
+        _draft = _draft with { Credential = null };
+        _credentialChange = SetupSecretEditKind.Clear;
+        ClearAuthorization();
+        Status = Status with
+        {
+            Authenticated = SetupObservation.Known(false),
+            Verified = SetupObservation.Unknown,
+            Ready = SetupObservation.Unknown
+        };
     }
 
     /// <summary>Stores a sign-in's credential in these settings; Save commits it.</summary>
@@ -1325,6 +1344,11 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
         IProgress<SetupProgress>? progress, CancellationToken cancellationToken)
     {
         Fence(cancellationToken);
+        if (action.Id == "sign-out")
+        {
+            settings.SignOut();
+            return SetupActionResult.Completed;
+        }
         RuntimeInputAdmission.Validate(settings.CurrentConnection());
         if (action.Id == "test" && settings.SetupTask == InferenceTask.Embedding)
             return await TestEmbeddingAsync(settings, cancellationToken).ConfigureAwait(false);
