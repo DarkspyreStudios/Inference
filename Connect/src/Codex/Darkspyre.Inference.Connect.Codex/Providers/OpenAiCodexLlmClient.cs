@@ -72,14 +72,7 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
     }
 
     /// <summary>Codex determines terminal state from the SSE type without requiring response.status.</summary>
-    protected override string? TerminalStatusFromEvent(JsonElement eventRoot) => LlmJson.GetString(eventRoot, "type") switch
-    {
-        "response.completed" => "completed",
-        "response.incomplete" => "incomplete",
-        "response.failed" => "failed",
-        "response.cancelled" => "cancelled",
-        _ => null
-    };
+    protected override string? TerminalStatusFromEvent(JsonElement eventRoot) => CodexStreamEvents.TerminalStatus(eventRoot);
 
     public override LlmProviderDefinition ProviderDefinition => CodexDefinition.Value;
 
@@ -637,7 +630,7 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
                 if (entry.Lease is null) { CloseSocket(entry); }
                 else { entry.RetireSocket = true; }
             }
-            turnStateOut = entry.TurnState;
+            turnStateOut = OutboundTurnStateUnderLock(key, entry, turnId);
             bool httpForced = (entry.CooldownUntil is { } until && until > DateTimeOffset.UtcNow)
                 || entry.Lease is not null;
             if (httpForced) { socket = null; }
@@ -676,7 +669,7 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
                 entry.HandshakeUsage = opened.HandshakeHeaders;
                 entry.HandshakeAt = handshakeAt;
                 if (opened.HandshakeTurnState is { } handshakeState && entry.TurnId == turnId) { entry.TurnState = handshakeState; }
-                turnStateOut = entry.TurnState;
+                turnStateOut = OutboundTurnStateUnderLock(key, entry, turnId);
             }
             socket = opened;
         }
@@ -731,7 +724,7 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
         lock (_entriesGate)
         {
             entry.CooldownUntil = DateTimeOffset.UtcNow + IdleLifetime;
-            turnStateOut = entry.TurnState;
+            turnStateOut = OutboundTurnStateUnderLock(key, entry, turnId);
         }
         ReleaseLease(entry, lease, closeSocket: true);
         return await SendHttpKeyedAsync(request, connection, key, entry, turnId, turnStateOut, cancellationToken)
@@ -803,6 +796,10 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
         request.Content.Dispose();
         request.Content = compressed;
     }
+
+    private string? OutboundTurnStateUnderLock(CodexEntryKey key, CodexEntry entry, Guid? turnId) =>
+        _entries.TryGetValue(key, out CodexEntry? current) && ReferenceEquals(current, entry) && entry.TurnId == turnId
+            ? entry.TurnState : null;
 
     /// <summary>Writes the routing token to the captured entry only when the key still maps to it and its turn is
     /// unchanged, so a swept, replaced or newer-turn entry is never overwritten (7.4).</summary>

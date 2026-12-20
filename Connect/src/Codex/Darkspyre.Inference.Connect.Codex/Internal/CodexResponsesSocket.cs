@@ -43,8 +43,16 @@ internal sealed class CodexEntry
 /// <summary>The terminal-event predicate the socket content shares with the client's SSE handling.</summary>
 internal static class CodexStreamEvents
 {
-    internal static bool IsTerminal(JsonElement root) => LlmJson.GetString(root, "type")
-        is "response.completed" or "response.incomplete" or "response.failed" or "response.cancelled";
+    internal static string? TerminalStatus(JsonElement root) => LlmJson.GetString(root, "type") switch
+    {
+        "response.completed" => "completed",
+        "response.incomplete" => "incomplete",
+        "response.failed" => "failed",
+        "response.cancelled" => "cancelled",
+        _ => null
+    };
+
+    internal static bool IsTerminal(JsonElement root) => TerminalStatus(root) is not null;
 }
 
 /// <summary>One persistent Responses WebSocket to the Codex backend. It negotiates permessage-deflate and carries one
