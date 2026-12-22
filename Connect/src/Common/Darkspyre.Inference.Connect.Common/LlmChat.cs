@@ -145,6 +145,11 @@ internal sealed record LlmChatResult
 
     public string? IncompleteReason { get; init; }
 
+    /// <summary>The provider's code and message for a failed response, with credentials removed.</summary>
+    public string? ErrorCode { get; init; }
+
+    public string? ErrorMessage { get; init; }
+
     public LlmUsage? Usage { get; init; }
 
     public string? ProviderResponseId { get; init; }

@@ -906,8 +906,17 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                         LlmCompletionStatus.Incomplete => LlmAgentCompletionReason.Truncation,
                         _ => LlmAgentCompletionReason.ProviderFailure
                     };
-                    await CompleteAsync(run, writer, ended, token, structuredOutput: AnswerCheck(run, result, ended),
-                        failure: ended == LlmAgentCompletionReason.ProviderFailure ? ManagedFailure.Of(LlmAgentFailureKind.ProviderError, null) : null);
+                    // The person is told what the provider said, not only which kind of ending this was.
+                    string? detail = result.Refusal ?? result.ErrorMessage ?? result.IncompleteReason ?? result.RefusalCategory
+                        ?? result.FinishReason;
+                    string? requestId = ManagedFailure.Label(result.Diagnostics?.RequestId);
+                    string description = ended.ToString()
+                        + (detail is null ? "" : $": {SecretRedactor.Sanitize(detail, LlmCredential.Parse(_connection.Credential))}")
+                        + (requestId is null ? "" : $" (request {requestId})");
+                    await CompleteAsync(run, writer, ended, token, description, AnswerCheck(run, result, ended),
+                        ended == LlmAgentCompletionReason.ProviderFailure
+                            ? new(LlmAgentFailureKind.ProviderError, result.Diagnostics?.HttpStatusCode,
+                                ManagedFailure.Label(result.ErrorCode), requestId) : null);
                     return;
                 }
                 if (result.Status == LlmCompletionStatus.Unknown && result.ToolCalls.Count > 0)

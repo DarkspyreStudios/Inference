@@ -623,6 +623,8 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                         }
 
                     case "error":
+                    // A gateway reports its error as a bare error object, with no event type.
+                    case null when LlmJson.GetObject(root, "error") is not null:
                         throw StreamError(root, response, data, credential, secrets);
                 }
             }
@@ -1078,8 +1080,12 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
         }
 
         LlmUsage? usage = ReadUsage(responseRoot);
+        JsonElement? failure = status == LlmCompletionStatus.Failed ? LlmJson.GetObject(responseRoot, "error") : null;
         return new LlmChatResult
         {
+            ErrorCode = failure is { } coded ? LlmJson.GetString(coded, "code") : null,
+            ErrorMessage = failure is { } failed && LlmJson.GetString(failed, "message") is { } failureMessage
+                ? SecretRedactor.Sanitize(failureMessage, credential, extraSecrets ?? []) : null,
             Text = finalText,
             ModelId = ObservedModel.Read(responseRoot, "model", Transport, connection, credential,
                 response.RequestMessage, observedModel, extraSecrets),
