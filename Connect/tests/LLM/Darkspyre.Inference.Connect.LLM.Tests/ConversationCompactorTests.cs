@@ -33,6 +33,29 @@ public sealed class ConversationCompactorTests
         Assert.Equal(3, result.DroppedMessageCount);
     }
 
+    [Fact]
+    public async Task IncompleteSummaryNamesTheIncompleteReason()
+    {
+        LlmAgentContextEntry[] third = Turn("t3", "turn three " + new string('x', 16_000));
+        LlmAgentContextEntry[] current = Turn("t4", "now");
+        var context = new LlmAgentContext { Entries = [.. third, .. current] };
+        var compactor = new ConversationCompactor(
+            (context, _) => ValueTask.FromResult(Harness.Measure(context)),
+            (_, _) => Task.FromResult(new LlmChatResult
+            {
+                Diagnostics = new(200, null, null), Text = string.Empty,
+                Status = LlmCompletionStatus.Incomplete, IncompleteReason = "max_output_tokens", Usage = new(1, 1, 2)
+            }),
+            (text, _) => ValueTask.FromResult<long?>(Harness.Tokens(text)),
+            null);
+
+        CompactionFailedException failure = await Assert.ThrowsAsync<CompactionFailedException>(() =>
+            compactor.CompactAsync(context, "model", "t4", new HashSet<string>(), Limits, NoStage, CancellationToken.None));
+
+        Assert.Contains("incomplete reason: max_output_tokens", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("The context is unchanged.", failure.Message, StringComparison.Ordinal);
+    }
+
     private static ValueTask NoStage(string text, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
     private static LlmAgentContextEntry[] Turn(string turnId, string text) =>
