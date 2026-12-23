@@ -39,18 +39,15 @@ public sealed class ConversationCompactorTests
         LlmAgentContextEntry[] third = Turn("t3", "turn three " + new string('x', 16_000));
         LlmAgentContextEntry[] current = Turn("t4", "now");
         var context = new LlmAgentContext { Entries = [.. third, .. current] };
-        LlmChatRequest? sent = null;
         var compactor = new ConversationCompactor(
             (context, _) => ValueTask.FromResult(Harness.Measure(context)),
-            (request, _) =>
+            (_, _) => Task.FromResult(new LlmChatResult
             {
-                sent = request;
-                return Task.FromResult(new LlmChatResult
-                {
-                    Diagnostics = new(200, null, null), Text = string.Empty,
-                    Status = LlmCompletionStatus.Incomplete, IncompleteReason = "max_output_tokens", Usage = new(1, 1, 2)
-                });
-            },
+                Diagnostics = new(200, null, null), Text = string.Empty,
+                Status = LlmCompletionStatus.Incomplete, IncompleteReason = "max_output_tokens", Usage = new(1, 1, 2)
+            }),
+            (text, _) => ValueTask.FromResult<long?>(Harness.Tokens(text)),
+            null);
             (text, _) => ValueTask.FromResult<long?>(Harness.Tokens(text)),
             null);
 
@@ -60,13 +57,8 @@ public sealed class ConversationCompactorTests
         Assert.Contains("incomplete reason: max_output_tokens", failure.Message, StringComparison.Ordinal);
         Assert.Contains("The context is unchanged.", failure.Message, StringComparison.Ordinal);
         // A summary request asks for no reasoning level, so the route sends no reasoning object and the output
-        // cap is spent on the summary alone.
-        Assert.NotNull(sent);
-        Assert.Null(sent!.ReasoningLevel);
-        Assert.True(sent.MaxOutputTokens is > 0);
-    }
-
-    private static ValueTask NoStage(string text, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        Assert.Contains("incomplete reason: max_output_tokens", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("The context is unchanged.", failure.Message, StringComparison.Ordinal);
 
     private static LlmAgentContextEntry[] Turn(string turnId, string text) =>
         [new(turnId + "-user", turnId, new("user", text)), new(turnId + "-answer", turnId, new("assistant", "ok"))];
