@@ -60,6 +60,9 @@ public sealed class LlmProviderException : Exception
     /// <summary>Usage the provider reported for the failed response, when it reported any.</summary>
     public Darkspyre.Inference.Common.LLM.LlmUsage? Usage { get; init; }
 
+    /// <summary>The provider limit refusal's period and reset, extracted before any wrapper conversion discards it.</summary>
+    public LlmLimitFact? Limit { get; init; }
+
     /// <summary>The input tokens a too-long refusal reported, when it reported them.</summary>
     internal long? ReportedInputTokens { get; init; }
 

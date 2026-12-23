@@ -10,8 +10,28 @@ internal static class ManagedFailure
         if (observed is CompactionFailedException { InnerException: { } inner })
             observed = ManagedAgentSession.Unwrapped(inner);
         return observed is LlmProviderException provider
-            ? new(kind, (int?)provider.StatusCode, Label(provider.ProviderCode), Label(provider.RequestId))
+            ? new(kind, (int?)provider.StatusCode, Label(provider.ProviderCode), Label(provider.RequestId)) { Limit = provider.Limit }
             : new(kind, null, null, null);
+    }
+
+    /// <summary>The diagnostic for a thrown error, looking through an inference wrapper for its provider fact and code.</summary>
+    internal static LlmAgentFailureDiagnostic FromException(Exception error)
+    {
+        Exception observed = ManagedAgentSession.Unwrapped(error);
+        Darkspyre.Inference.Common.InferenceFailureCode? code = observed is Darkspyre.Inference.Common.InferenceException inference
+            ? inference.Code : null;
+        Exception? inner = observed switch
+        {
+            Darkspyre.Inference.Common.InferenceException { InnerException: { } wrapped } => ManagedAgentSession.Unwrapped(wrapped),
+            CompactionFailedException { InnerException: { } wrapped } => ManagedAgentSession.Unwrapped(wrapped),
+            _ => null,
+        };
+        LlmAgentFailureDiagnostic diagnostic = inner is LlmProviderException provider
+            ? Of(provider.IsResponseStreamInterrupted ? LlmAgentFailureKind.StreamInterrupted : LlmAgentFailureKind.ProviderError, provider)
+            : observed is LlmProviderException direct
+                ? Of(direct.IsResponseStreamInterrupted ? LlmAgentFailureKind.StreamInterrupted : LlmAgentFailureKind.ProviderError, direct)
+                : new(LlmAgentFailureKind.Other, null, null, null);
+        return code is { } value ? diagnostic with { InferenceCode = value } : diagnostic;
     }
 
     /// <summary>The diagnostic for a catch-all failure, using the run's fixed local kind when it has one.</summary>
