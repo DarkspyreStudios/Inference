@@ -43,7 +43,7 @@ internal static class XaiErrorClassifier
             || response.StatusCode == HttpStatusCode.TooManyRequests
                 && (body.Contains("subscription:free-usage-exhausted", StringComparison.Ordinal) || body.Contains("spending-limit", StringComparison.Ordinal))
             || response.StatusCode == HttpStatusCode.Forbidden && body.Contains("run out of credits", StringComparison.OrdinalIgnoreCase);
-        LlmLimitFact? limit = Limit(response.StatusCode, body, retryAfter, response.Headers.Date ?? DateTimeOffset.UtcNow);
+        LlmLimitFact? limit = Limit(response.StatusCode, body);
         string entitlementMessage = Regex.Replace(safeMessage ?? sanitizedBody, @"\[WKE=[^\]]*\]", string.Empty,
             RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)).Trim().TrimEnd('.').TrimEnd();
         throw Classify(response.StatusCode, code, message, safe, requestId: requestId, retryAfter: retryAfter,
@@ -78,7 +78,7 @@ internal static class XaiErrorClassifier
     }
 
     /// <summary>Classifies a limit refusal from the provider's explicit wording; a bare 429 is rate throttling.</summary>
-    private static LlmLimitFact? Limit(HttpStatusCode status, string body, TimeSpan? retryAfter, DateTimeOffset observedAt)
+    private static LlmLimitFact? Limit(HttpStatusCode status, string body)
     {
         bool Contains(string marker) => body.Contains(marker, StringComparison.OrdinalIgnoreCase);
         LlmLimitKind? kind = status switch
@@ -93,9 +93,8 @@ internal static class XaiErrorClassifier
             HttpStatusCode.Forbidden when Contains("run out of credits") => LlmLimitKind.Credits,
             _ => null,
         };
-        // A retry delay is a quota reset only for a period quota, never for rate throttling.
-        return kind is { } value and not LlmLimitKind.Rate
-            ? new(value, retryAfter is { } delay ? observedAt + delay : null) : kind is LlmLimitKind.Rate ? new(LlmLimitKind.Rate, null) : null;
+        // A retry delay alone is not a quota reset; only a reset the provider states in its reply counts.
+        return kind is { } value ? new(value, null) : null;
     }
 
     private static Exception Classify(HttpStatusCode status, string? code, string? message, string safe,

@@ -37,10 +37,19 @@ internal static class ManagedFailure
     /// <summary>The diagnostic for a catch-all failure, using the run's fixed local kind when it has one.</summary>
     internal static LlmAgentFailureDiagnostic OfUnclassified(Exception error, LlmAgentFailureKind? local)
     {
+        Darkspyre.Inference.Common.InferenceFailureCode? code = null;
         Exception observed = ManagedAgentSession.Unwrapped(error);
-        return observed is LlmProviderException provider
+        if (observed is Darkspyre.Inference.Common.InferenceException inference)
+        {
+            code = inference.Code;
+            if (inference.InnerException is { } wrapped) observed = ManagedAgentSession.Unwrapped(wrapped);
+        }
+        if (observed is CompactionFailedException { InnerException: { } inner })
+            observed = ManagedAgentSession.Unwrapped(inner);
+        LlmAgentFailureDiagnostic diagnostic = observed is LlmProviderException provider
             ? Of(provider.IsResponseStreamInterrupted ? LlmAgentFailureKind.StreamInterrupted : LlmAgentFailureKind.ProviderError, provider)
             : new(local ?? LlmAgentFailureKind.Other, null, null, null);
+        return code is { } value ? diagnostic with { InferenceCode = value } : diagnostic;
     }
 
     /// <summary>The unchanged value when it is a short identifier, otherwise null.</summary>
