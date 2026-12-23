@@ -1003,7 +1003,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     {
         var assistant = new LlmAgentContextEntry(stepId, run.Id, ManagedAgentContext.CopyMessage(new("assistant", result.Text)
         {
-            ToolCalls = result.ToolCalls,
+            // History is replayed to the provider; the calls run, and are shown, from the result.
+            ToolCalls = [.. result.ToolCalls.Select(call => call is LlmToolCall function
+                ? function with { ArgumentsJson = ClientTools.ReplayArguments(function.ArgumentsJson) } : call)],
             ContinuationState = result.ContinuationState
         }));
         ValidateCalls(current, result.ToolCalls);

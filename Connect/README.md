@@ -208,7 +208,8 @@ handler receives the arguments as the model sent them. Arguments that
 fail the check go back to the model as the error result `Tool '{name}' arguments were rejected:` followed by one
 `{location}: {message}` line per error, the handler does not run and the turn continues. A schema that cannot be
 checked lets the handler run. The tool event records the model's arguments as JSON when they parse, otherwise as a
-JSON string. Stored arguments may be any string; continuation state whose calls do not match the message, or whose
+JSON string. Arguments that are not a JSON object, such as cut-off text, are kept in history and in Responses replay
+state as `{}`, because a provider reads replayed arguments as JSON. Stored arguments may be any string; continuation state whose calls do not match the message, or whose
 arguments do not parse, is left out and counted. A handler failure reaches the model and the tool event as
 `{exception type}: {message} External outcome is unknown. Do not automatically replay.`, the message with the
 connection's credential and header values removed.

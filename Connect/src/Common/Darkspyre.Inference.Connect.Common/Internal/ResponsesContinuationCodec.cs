@@ -33,8 +33,20 @@ internal sealed class ResponsesContinuationCodec(ResponsesReplayRules rules) : I
         ImplementationId = ProviderContinuationStateCodec.ImplementationId(connection.Transport),
         ModelId = modelId,
         ScopeId = ProviderContinuationStateCodec.Scope(connection),
-        Payload = Project(content, connection.Transport).ToJsonString()
+        Payload = Project(Replayable(content), connection.Transport).ToJsonString()
     };
+
+    // A call whose arguments are not an object is rejected to the model; its saved state must still replay.
+    private static JsonArray Replayable(JsonArray output)
+    {
+        var copy = (JsonArray)output.DeepClone();
+        foreach (JsonObject item in copy.OfType<JsonObject>())
+        {
+            if (item["type"]?.GetValue<string>() == "function_call" && item["arguments"] is { } arguments)
+                item["arguments"] = ClientTools.ReplayArguments(arguments.GetValue<string>());
+        }
+        return copy;
+    }
 
     public bool IsBound(LlmContinuationState state, LlmConnection connection, string modelId) =>
         state.FormatVersion == 2 && state.ImplementationId == ProviderContinuationStateCodec.ImplementationId(connection.Transport)

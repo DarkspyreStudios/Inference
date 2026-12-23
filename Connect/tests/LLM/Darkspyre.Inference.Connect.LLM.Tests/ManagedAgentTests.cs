@@ -355,6 +355,8 @@ public sealed class ManagedAgentTests
         using var handler = new DirectCodexTests.Handler(_ => DirectCodexTests.Sse(++posts == 1 ? """
             data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"call","name":"ALIAS","arguments":"{\"q\":1}"}}
 
+            data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc2","call_id":"cut","name":"ALIAS","arguments":"{\"q\":"}}
+
             data: {"type":"response.completed","response":{"status":"completed","output":[],"id":"r"}}
 
             """.Replace("ALIAS", alias, StringComparison.Ordinal) : DirectCodexTests.Completed));
@@ -402,6 +404,16 @@ public sealed class ManagedAgentTests
         Assert.Equal(3, handler.Bodies.Count);
         Assert.Single(calls);
         CheckImages(JsonNode.Parse(handler.Bodies[2])!, hasToolResult: true);
+        // A call whose arguments were cut off is rejected to the model, shown as failed, and replayed as an empty object.
+        LlmAgentToolEvent rejected = Assert.Single(events.OfType<LlmAgentToolEvent>(), item => item.ItemId == "cut");
+        Assert.Equal(("failed", "{\"q\":"), (rejected.Status, rejected.Arguments.GetString()));
+        foreach (string body in handler.Bodies.Skip(1))
+        {
+            JsonObject[] cut = [.. JsonNode.Parse(body)!["input"]!.AsArray().OfType<JsonObject>()
+                .Where(item => item["call_id"]?.GetValue<string>() == "cut")];
+            Assert.Equal("{}", cut[0]["arguments"]!.GetValue<string>());
+            Assert.Contains("arguments were rejected", cut[1]["output"]!.ToJsonString(), StringComparison.Ordinal);
+        }
 
         void CheckImages(JsonNode payload, bool hasToolResult)
         {
@@ -414,7 +426,7 @@ public sealed class ManagedAgentTests
             Assert.True(JsonNode.DeepEquals(expected, attachment));
             if (!hasToolResult) return;
             JsonObject output = Assert.Single(payload["input"]!.AsArray().OfType<JsonObject>(),
-                item => item["type"]?.GetValue<string>() == "function_call_output");
+                item => item["type"]?.GetValue<string>() == "function_call_output" && item["call_id"]?.GetValue<string>() == "call");
             JsonObject image = Assert.Single(output["output"]!.AsArray().OfType<JsonObject>(),
                 part => part["type"]?.GetValue<string>() == "input_image");
             Assert.True(JsonNode.DeepEquals(expected, image));
