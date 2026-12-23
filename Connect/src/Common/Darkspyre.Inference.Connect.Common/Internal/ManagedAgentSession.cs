@@ -834,6 +834,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                             }, token);
                             string message = hostedTools ? HostedReplayMessage
                                 : $"The model response stream was interrupted. Recovery failed after {retries.Values.Sum() + 1} attempts. Completed tool results are retained. Resume to continue.";
+                            // A reported error says why; a stream that just ended does not.
+                            if (!hostedTools && !message.Contains(error.Message, StringComparison.Ordinal))
+                                message += $" Last error: {error.Message}";
                             await CompleteAsync(run, writer, LlmAgentCompletionReason.ProviderFailure, token, message,
                                 failure: ManagedFailure.Of(LlmAgentFailureKind.StreamInterrupted, error));
                             return;
@@ -907,8 +910,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                         _ => LlmAgentCompletionReason.ProviderFailure
                     };
                     // The person is told what the provider said, not only which kind of ending this was.
-                    string? detail = result.Refusal ?? result.ErrorMessage ?? result.IncompleteReason ?? result.RefusalCategory
-                        ?? result.FinishReason;
+                    // A provider can report an empty explanation, so the first value that says something is used.
+                    string? detail = new[] { result.Refusal, result.ErrorMessage, result.IncompleteReason, result.RefusalCategory,
+                        result.FinishReason }.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
                     string? requestId = ManagedFailure.Label(result.Diagnostics?.RequestId);
                     string description = ended.ToString()
                         + (detail is null ? "" : $": {SecretRedactor.Sanitize(detail, LlmCredential.Parse(_connection.Credential))}")

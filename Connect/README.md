@@ -208,8 +208,8 @@ handler receives the arguments as the model sent them. Arguments that
 fail the check go back to the model as the error result `Tool '{name}' arguments were rejected:` followed by one
 `{location}: {message}` line per error, the handler does not run and the turn continues. A schema that cannot be
 checked lets the handler run. The tool event records the model's arguments as JSON when they parse, otherwise as a
-JSON string. Arguments that are not a JSON object, such as cut-off text, are kept in history and in Responses replay
-state as `{}`, because a provider reads replayed arguments as JSON. Stored arguments may be any string; continuation state whose calls do not match the message, or whose
+JSON string. Arguments that are not a JSON object, such as cut-off text, are kept in history and in Responses and
+Anthropic replay state as `{}`, because a provider reads replayed arguments as JSON. Stored arguments may be any string; continuation state whose calls do not match the message, or whose
 arguments do not parse, is left out and counted. A handler failure reaches the model and the tool event as
 `{exception type}: {message} External outcome is unknown. Do not automatically replay.`, the message with the
 connection's credential and header values removed.
@@ -557,6 +557,10 @@ sessions route model sends, replacement steps and summary requests through `ILlm
 policy permits three attempts for a 429, 502, 503, 504 or connection failure before output, and three interrupted
 stream attempts with 1 and 2 second waits. A provider error that resource preparation wraps before any resource
 effect reaches the policy, too-long refusal handling and final message as the provider's own exception.
+
+A Responses stream may report an error as a bare error object with no event type, as a gateway does after it has
+answered 200. Code 429, 502, 503 or 504 counts as an interrupted stream; any other ends the step. When the attempts
+run out, the turn's message ends with the last reported reason.
 
 Grok supplies its own policy. Transient 5xx failures except 525 and 526, connection failures and interrupted streams
 get up to 15 sends. Waits start at 2 seconds, double to 30 seconds and carry ±20% jitter; the first connection
