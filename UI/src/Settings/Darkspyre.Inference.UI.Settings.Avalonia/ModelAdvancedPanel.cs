@@ -48,6 +48,7 @@ internal sealed class ModelAdvancedPanel : UserControl
         ("supports-presence-penalty", "Presence penalty"),
         ("supports-frequency-penalty", "Frequency penalty"),
         ("supports-tool-use", "Tool use"),
+        ("supports-image-generation-tool", "Image generation tool"),
         ("supports-agent-sessions", "Agent sessions"),
         ("supports-agent-tool-use", "Agent tool use"),
         ("supports-agent-turn-instructions", "Agent turn instructions"),

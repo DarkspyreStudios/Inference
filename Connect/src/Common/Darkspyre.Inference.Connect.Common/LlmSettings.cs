@@ -495,6 +495,7 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
         new("supports-presence-penalty", o => o.SupportsPresencePenalty, (o, v) => o with { SupportsPresencePenalty = v }),
         new("supports-frequency-penalty", o => o.SupportsFrequencyPenalty, (o, v) => o with { SupportsFrequencyPenalty = v }),
         new("supports-tool-use", o => o.SupportsToolUse, (o, v) => o with { SupportsToolUse = v }),
+        new("supports-image-generation-tool", o => o.SupportsImageGenerationTool, (o, v) => o with { SupportsImageGenerationTool = v }),
         new("supports-agent-sessions", o => o.SupportsAgentSessions, (o, v) => o with { SupportsAgentSessions = v }),
         new("supports-agent-tool-use", o => o.SupportsAgentToolUse, (o, v) => o with { SupportsAgentToolUse = v }),
         new("supports-agent-turn-instructions", o => o.SupportsAgentTurnInstructions, (o, v) => o with { SupportsAgentTurnInstructions = v }),

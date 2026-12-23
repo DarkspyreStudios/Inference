@@ -312,7 +312,10 @@ endpoint's host. On `api.openai.com` it comes from the built-in model profiles (
 levels, temperature and top-p, prompt-cache options, and the published context window and output limit. On any other
 host the profiles are not read, so a local model named like an OpenAI model gets no OpenAI facts: every service
 feature is Unknown, the reasoning level set is empty, and the prompt cache reports Unknown. Both list the image tool;
-OpenAI's endpoint also lists web search, code execution, document search and remote MCP (see "Hosted search").
+OpenAI's endpoint also lists web search, code execution, document search and remote MCP (see "Hosted search"). A
+server that refuses a request naming `image_generation`, as stock vLLM does, needs the model's "Image generation
+tool" support switch set to Unsupported (`SupportsImageGenerationTool` in the model's or the connection's overrides):
+the list then omits the tool, and managed sessions drop it from their requests.
 The listing is the service's own `/models`; on OpenAI's endpoint a model with no listed window takes its published
 window and output limit, and elsewhere the listed values are used as they are.
 The registered Responses client disables automatic redirects on its existing primary handler. A 3xx response
@@ -419,7 +422,7 @@ one option labelled "N (saved)". Choosing a row's limit stores or clears that mo
 per-model groups; a new connection takes its per-model values in Edit.
 
 Each row also carries the model's six kept request values (`Temperature`, `TopP`, `TopK`, `PresencePenalty`,
-`FrequencyPenalty` and `MaxOutputTokens` of `LlmCapabilityOverrides`, each null when unset), its 23 support switches
+`FrequencyPenalty` and `MaxOutputTokens` of `LlmCapabilityOverrides`, each null when unset), its 24 support switches
 and its reasoning levels, all stored in that model's `ModelCapabilityOverrides` entry. The table sets them through
 `SetValue(modelId, SetupModelValue, double?)`, which also sets the context length and thinking cap,
 `SetSwitch(modelId, switchName, SetupSupport)` and `SetReasoningLevels(modelId, levels)`. A refused edit returns an
