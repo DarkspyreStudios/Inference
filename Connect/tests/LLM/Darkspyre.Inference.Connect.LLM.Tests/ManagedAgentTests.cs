@@ -48,25 +48,28 @@ public sealed class ManagedAgentTests
         Assert.Equal("recovered", captured.Entries[^1].Message.Content);
     }
 
-    /// <summary>History keeps exactly what was sent: an unchanged turn context attaches once, a changed one attaches again.</summary>
+    /// <summary>History keeps exactly what was sent: an unchanged turn context attaches once, a changed one attaches again,
+    /// including a return to an earlier block and a block that loses its first part.</summary>
     [Fact]
     public async Task TurnContextAttachesOnlyWhenItChanges()
     {
         var harness = new Harness();
-        harness.Results.Enqueue(Done("one"));
-        harness.Results.Enqueue(Done("two"));
-        harness.Results.Enqueue(Done("three"));
+        for (int i = 0; i < 5; i++) harness.Results.Enqueue(Done("answer" + i));
         await using var session = harness.Create();
 
         LlmAgentTurnRequest WithContext(string text, string context) =>
             Turn(text) with { TurnContext = [new LlmAgentTextContent(context)] };
         await Read(session.RunTurnAsync(WithContext("hello", "facts")));
         await Read(session.RunTurnAsync(WithContext("again", "facts")));
-        await Read(session.RunTurnAsync(WithContext("more", "facts updated")));
+        await Read(session.RunTurnAsync(WithContext("more", "updated facts")));
+        await Read(session.RunTurnAsync(WithContext("back", "facts")));
+        await Read(session.RunTurnAsync(WithContext("shorter", "facts")));
 
         Assert.Equal("hello\n\nfacts", harness.Requests[0].Messages[^1].Content);
         Assert.Equal("again", harness.Requests[1].Messages[^1].Content);
-        Assert.Equal("more\n\nfacts updated", harness.Requests[2].Messages[^1].Content);
+        Assert.Equal("more\n\nupdated facts", harness.Requests[2].Messages[^1].Content);
+        Assert.Equal("back\n\nfacts", harness.Requests[3].Messages[^1].Content);
+        Assert.Equal("shorter", harness.Requests[4].Messages[^1].Content);
         LlmAgentContext captured = await session.CaptureContextAsync();
         Assert.Equal("hello\n\nfacts", captured.Entries[0].Message.Content);
         Assert.Equal("again", captured.Entries[2].Message.Content);
