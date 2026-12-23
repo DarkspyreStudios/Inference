@@ -640,7 +640,8 @@ context emits `LlmAgentCompactedEvent` with the dropped-entry, shortened-output 
 `ProtectedResults = true` are never shortened or summarized. A result at or above the usable window ends the turn with
 `ProviderFailure` and `Compaction could not bring this request under the limit: {measured} tokens remain in a
 {usable}-token usable window. The current turn alone measures {mandatory} tokens.` A failed summary request ends the
-turn with the provider's message after the usage it reported; the context is unchanged.
+turn with the library's own message naming the status, and the incomplete reason when the request ended
+Incomplete, after the usage it reported; the context is unchanged.
 
 **Provider compaction.** A chat client that implements the internal `ILlmProviderCompaction` and reports a model as
 compacted on the service side gets that model's compactions, at the same trigger and on `CompactNowAsync`: the
