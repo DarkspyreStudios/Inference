@@ -53,6 +53,10 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
     private int _startOmittedContinuationStates;
     private LiveRun? _run;
     private bool _segmentActive;
+    // The turn context last attached to history and the entry that carries it; a block attaches only when it
+    // differs or that entry is no longer in history. Guarded by _sync.
+    private string? _lastAttachedContext;
+    private string? _lastAttachedEntryId;
     private bool _disposed;
     private Task _producer = Task.CompletedTask;
     private LlmAgentContextStatus? _latestStatus;
@@ -377,11 +381,25 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             // Validate the entire projected request before mutating context or emitting start.
             _ = ManagedAgentContext.Import(_context, current, turn.ModelId!, _codec, _supportsResources);
             turnId = NewId();
-            // The turn context attaches only when history does not already carry it, so history is never
-            // rewritten to add or remove it. Empty input appends no user entry unless the context attaches.
-            bool attach = turn.TurnContext.Count > 0 && !HistoryCarriesContext(_context, TextContent(turn.TurnContext));
-            LlmAgentContextEntry? user = turn.Input.Count == 0 && turn.Attachments.Count == 0 && !attach
-                ? null : new LlmAgentContextEntry(NewId(), turnId, attach ? SentMessage(turn) : UserMessage(turn));
+            // The turn context attaches only when it differs from the last copy still in history, so history is
+            // never rewritten to add or remove it. Empty input appends no user entry unless the context attaches.
+            string contextText = TextContent(turn.TurnContext);
+            bool attach = turn.TurnContext.Count > 0 && ShouldAttachContext(contextText);
+            LlmAgentContextEntry? user;
+            if (attach) user = new LlmAgentContextEntry(NewId(), turnId, SentMessage(turn));
+            else if (_lastAttachedContext is not null && turn.TurnContext.Count == 0)
+            {
+                // The block became empty after a non-empty one: say the earlier context no longer applies.
+                _lastAttachedContext = null;
+                _lastAttachedEntryId = null;
+                string inputText = TextContent(turn.Input);
+                user = new LlmAgentContextEntry(NewId(), turnId, new("user", inputText.Length == 0
+                    ? "The earlier turn context no longer applies."
+                    : inputText + "\n\nThe earlier turn context no longer applies.") { Attachments = turn.Attachments });
+            }
+            else user = turn.Input.Count == 0 && turn.Attachments.Count == 0
+                ? null : new LlmAgentContextEntry(NewId(), turnId, UserMessage(turn));
+            if (attach && user is not null) { _lastAttachedContext = contextText; _lastAttachedEntryId = user.Id; }
             projected = user is null ? _context : Append(_context, user);
             // The turn holds the session while its request is measured, so the context cannot change meanwhile.
             _segmentActive = true;
@@ -433,7 +451,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         ArgumentNullException.ThrowIfNull(turnContext);
         ArgumentNullException.ThrowIfNull(attachments);
         LlmAgentTurnRequest steer = ClientTools.Snapshot(new LlmAgentTurnRequest { Input = input, TurnContext = turnContext, Attachments = attachments });
-        if (input.Count == 0 && attachments.Count == 0) throw new ArgumentException("Steering requires input.");
+        LlmChatMessage message = SentMessage(steer);
+        if (message.Content.Length == 0 && attachments.Count == 0) throw new ArgumentException("Steering requires input.");
         lock (_sync)
         {
             ThrowIfDisposed();
@@ -445,9 +464,12 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             foreach (LlmMessageAttachment attachment in attachments)
                 if (LlmRequestNormalizer.Omission(attachment, capabilities, _callerServices?.Resources is not null) is { } reason)
                     throw new NotSupportedException(reason);
-            // As with a turn, the steer carries the turn context only when history does not already carry it.
-            bool attach = steer.TurnContext.Count > 0 && !HistoryCarriesContext(_context, TextContent(steer.TurnContext));
-            run.Steering.Enqueue((steerId, attach ? SentMessage(steer) : UserMessage(steer)));
+            // As with a turn, the steer carries the turn context only when it differs from the last attached
+            // copy still in history or the newest queued steer.
+            string contextText = TextContent(steer.TurnContext);
+            bool attach = steer.TurnContext.Count > 0 && ShouldAttachContext(contextText)
+                && !run.Steering.Any(queued => queued.Attached && queued.ContextText == contextText);
+            run.Steering.Enqueue((steerId, attach ? message : UserMessage(steer), attach, attach ? contextText : null));
             return Task.CompletedTask;
         }
     }
@@ -1520,6 +1542,19 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             {
                 _context = result.Context with { Revision = revision = checked(_context.Revision + 1) };
                 if (result.Usage is not null) AddUsage(run, result.Usage);
+                // A compaction that dropped the entry carrying the turn context re-attaches it once, as a steer
+                // is appended, so the running turn keeps the current block.
+                if (_lastAttachedContext is { } carried && _lastAttachedEntryId is not null
+                    && !_context.Entries.Any(entry => entry.Id == _lastAttachedEntryId))
+                {
+                    string entryId = NewId();
+                    _context = _context with
+                    {
+                        Entries = [.. _context.Entries, new LlmAgentContextEntry(entryId, run.Id, new("user", carried))],
+                        Revision = checked(_context.Revision + 1)
+                    };
+                    _lastAttachedEntryId = entryId;
+                }
             }
             if (!unchanged) onChanged?.Invoke();
         }
@@ -1727,10 +1762,10 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         {
             Content = string.Join("\n\n", new[] { TextContent(turn.Input), TextContent(turn.TurnContext) }.Where(part => part.Length > 0))
         };
-    /// <summary>Whether a user entry in history already carries the turn context as its trailing block.</summary>
-    private static bool HistoryCarriesContext(LlmAgentContext context, string contextText) =>
-        context.Entries.Any(entry => entry.Message.Role == "user"
-            && (entry.Message.Content == contextText || entry.Message.Content.EndsWith("\n\n" + contextText, StringComparison.Ordinal)));
+    /// <summary>Whether the block attaches: it differs from the last attached copy, or that copy's entry is gone.</summary>
+    private bool ShouldAttachContext(string contextText) =>
+        _lastAttachedContext != contextText || _lastAttachedEntryId is null
+        || !_context.Entries.Any(entry => entry.Id == _lastAttachedEntryId);
     /// <summary>
     /// The content an adapter sends to a provider that keeps its own thread: the input, then the turn context as one text
     /// block after a blank line, the same text <see cref="SentMessage"/> sends.
@@ -1752,7 +1787,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         List<string> taken = [];
         while (run.Steering.TryDequeue(out var steer))
         {
-            _context = Append(_context, new LlmAgentContextEntry(NewId(), run.Id, steer.Message));
+            string entryId = NewId();
+            _context = Append(_context, new LlmAgentContextEntry(entryId, run.Id, steer.Message));
+            if (steer.Attached) { _lastAttachedContext = steer.ContextText; _lastAttachedEntryId = entryId; }
             taken.Add(steer.SteerId);
         }
         return taken;
@@ -1925,7 +1962,7 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         public LlmAgentTurnRequest Turn { get; } = turn;
         public TurnTelemetry? Telemetry { get; init; }
         public CancellationTokenSource Cancellation { get; } = new();
-        public Queue<(string SteerId, LlmChatMessage Message)> Steering { get; } = new();
+        public Queue<(string SteerId, LlmChatMessage Message, bool Attached, string? ContextText)> Steering { get; } = new();
         public int Iterations { get; set; }
         public int UsageCalls { get; set; }
         public LlmAgentFailureKind? LocalFailure { get; set; }
