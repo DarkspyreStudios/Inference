@@ -393,8 +393,11 @@ internal sealed class ConversationCompactor(
             usage.Add(result.Usage);
             if (result.Status is LlmCompletionStatus.Incomplete or LlmCompletionStatus.Failed or LlmCompletionStatus.Refused)
                 throw new CompactionFailedException(
-                    $"Compaction stopped: a summary request ended with {result.Status} status. The context is unchanged.",
-                    usage.Total, null);
+                    $"Compaction stopped: a summary request ended with {result.Status} status"
+                    + (result.Status == LlmCompletionStatus.Incomplete
+                        && ManagedFailure.Label(result.IncompleteReason) is { } reason
+                        ? $" (incomplete reason: {reason})" : string.Empty)
+                    + ". The context is unchanged.", usage.Total, null);
             summaries.Add((result.Text, await EstimateAsync(result.Text, cancellationToken).ConfigureAwait(false)));
         }
         return summaries;
