@@ -48,6 +48,30 @@ public sealed class ManagedAgentTests
         Assert.Equal("recovered", captured.Entries[^1].Message.Content);
     }
 
+    /// <summary>History keeps exactly what was sent: an unchanged turn context attaches once, a changed one attaches again.</summary>
+    [Fact]
+    public async Task TurnContextAttachesOnlyWhenItChanges()
+    {
+        var harness = new Harness();
+        harness.Results.Enqueue(Done("one"));
+        harness.Results.Enqueue(Done("two"));
+        harness.Results.Enqueue(Done("three"));
+        await using var session = harness.Create();
+
+        LlmAgentTurnRequest WithContext(string text, string context) =>
+            Turn(text) with { TurnContext = [new LlmAgentTextContent(context)] };
+        await Read(session.RunTurnAsync(WithContext("hello", "facts")));
+        await Read(session.RunTurnAsync(WithContext("again", "facts")));
+        await Read(session.RunTurnAsync(WithContext("more", "facts updated")));
+
+        Assert.Equal("hello\n\nfacts", harness.Requests[0].Messages[^1].Content);
+        Assert.Equal("again", harness.Requests[1].Messages[^1].Content);
+        Assert.Equal("more\n\nfacts updated", harness.Requests[2].Messages[^1].Content);
+        LlmAgentContext captured = await session.CaptureContextAsync();
+        Assert.Equal("hello\n\nfacts", captured.Entries[0].Message.Content);
+        Assert.Equal("again", captured.Entries[2].Message.Content);
+    }
+
     private static LlmChatResult Done(string text = "done", string? modelId = null) =>
         new() { Diagnostics = new(200, null, null), Text = text, Status = LlmCompletionStatus.Completed, ModelId = modelId };
 
