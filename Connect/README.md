@@ -139,9 +139,9 @@ These public surfaces are deleted: `LlmProviderService.MeasureRequestAsync`, `Co
 `ReasoningLevel`, `ServiceTier`, `SecurityAccess`, `AgentCount`, `OutputSchema`, `Temperature`, `MaxOutputTokens` and `ToolChoice`.
 `TurnContext` is sent after `Input` in the turn's user message, separated by a blank line. A managed session attaches
 it only when it differs from the last copy still in history, so history is never rewritten: the same block stays in
-the earlier message it was sent on, a changed block attaches again on its own turn, and after a compaction or
-rebuild that drops the copy the next turn attaches it again. The newest attached copy takes precedence, and a
-block that becomes empty after a non-empty one sends one line saying the earlier context no longer applies.
+the earlier message it was sent on, a changed block attaches again on its own turn, and a compaction that drops the
+copy re-attaches it once in the running turn. The newest attached copy takes precedence, and a block that becomes
+empty after a non-empty one sends one line saying the earlier context no longer applies.
 `SteerAsync`'s `turnContext`
 works the same way for a steer. Claude, Antigravity and Bedrock send it with the input; Claude's and Antigravity's own
 conversation records keep `Input` alone, while each CLI's own thread keeps what it received. A managed session applies

@@ -73,6 +73,20 @@ public sealed class ManagedAgentTests
         LlmAgentContext captured = await session.CaptureContextAsync();
         Assert.Equal("hello\n\nfacts", captured.Entries[0].Message.Content);
         Assert.Equal("again", captured.Entries[2].Message.Content);
+
+        // A steer carrying the unchanged block does not attach it again.
+        var gate = new TaskCompletionSource();
+        harness.Gate = gate;
+        harness.Results.Enqueue(Done("steered"));
+        IAsyncEnumerator<LlmAgentEvent> enumerator = session.RunTurnAsync(WithContext("steer-me", "facts")).GetAsyncEnumerator();
+        await enumerator.MoveNextAsync();
+        string turnId = Assert.IsType<LlmAgentTurnStartedEvent>(enumerator.Current).TurnId;
+        await session.SteerAsync(turnId, "steer-1", [new LlmAgentTextContent("more please")],
+            [new LlmAgentTextContent("facts")], [], CancellationToken.None);
+        gate.SetResult();
+        while (await enumerator.MoveNextAsync()) { }
+        await enumerator.DisposeAsync();
+        Assert.Equal("more please", harness.Requests[^1].Messages[^1].Content);
     }
 
     private static LlmChatResult Done(string text = "done", string? modelId = null) =>
@@ -569,6 +583,8 @@ public sealed class ManagedAgentTests
         public bool ExposeBeforeFailure { get; init; }
         /// <summary>Ends the scripted model stream without a completion for the local missing-answer path.</summary>
         public bool EndWithoutCompletion { get; init; }
+        /// <summary>When set, the stream waits on this gate after recording the request, so a test can steer mid-turn.</summary>
+        public TaskCompletionSource? Gate { get; set; }
         /// <summary>The provider capabilities the session sees; null uses the default fixture.</summary>
         public LlmProviderCapabilities? Capabilities { get; init; }
         public static LlmConnection Connection { get; } =
@@ -623,6 +639,7 @@ public sealed class ManagedAgentTests
                 yield break;
             }
             Requests.Add(request);
+            if (Gate is { } gate) await gate.Task.ConfigureAwait(false);
             if (ExposeBeforeFailure) { yield return new LlmTextDeltaEvent("partial"); }
             if (StartsHostedCall) { yield return new LlmHostedToolCallStartedEvent("image-1", LlmHostedToolKind.ImageGeneration, "image_generation"); }
             Exception? failure = RequestFailure is null ? Failure : RequestFailure(Requests.Count);
