@@ -469,9 +469,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             // As with a turn, the steer carries the turn context only when it differs from the newest queued
             // steer that carries a block, or, when no queued steer carries one, from the last copy in history.
             string contextText = TextContent(steer.TurnContext);
-            (string SteerId, LlmChatMessage Message, bool Attached, string? ContextText)? newestCarrying =
+            (string SteerId, LlmChatMessage Message, bool Attached, string? ContextText) newestCarrying =
                 run.Steering.Reverse().FirstOrDefault(queued => queued.Attached);
-            bool attach = steer.TurnContext.Count > 0 && (newestCarrying is { } carrying
+            bool attach = steer.TurnContext.Count > 0 && (newestCarrying is { Attached: true } carrying
                 ? carrying.ContextText != contextText : ShouldAttachContext(contextText));
             LlmChatMessage queued = attach ? SentMessage(steer) : UserMessage(steer);
             if (queued.Content.Length == 0 && attachments.Count == 0) throw new ArgumentException("Steering requires input.");
