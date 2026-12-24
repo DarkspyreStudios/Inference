@@ -394,12 +394,12 @@ To deploy from a clean `master` checkout:
 
 ```bash
 ./deploy-major.sh --dry-run  # Preview the next breaking-contract version.
-./deploy-major.sh           # 11.5.x -> 11.6.0; retain the prerelease suffix.
+./deploy-major.sh           # Releases an unreleased x.y.0 as is, else 11.5.x -> 11.6.0.
 # Or, for a compatible tweak:
-./deploy-minor.sh           # 11.5.1 -> 11.5.2; retain the prerelease suffix.
+./deploy-minor.sh           # Releases an unreleased version as is, else 11.5.1 -> 11.5.2.
 ```
 
-Each deployment commits the version change, runs the release checks, and pushes the release source and
+Each deployment commits the version change when there is one, runs the release checks, and pushes the release source and
 its `v<version>` tag. The **Publish Darkspyre.Inference** workflow, run on that tag, builds it and publishes
 all library packages to nuget.org. See [deployment prerequisites and failure handling](eng/README.md)
 before running either command.
