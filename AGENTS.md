@@ -24,7 +24,7 @@ The `*.tech-design.md` files in `docs/` and `Connect/docs/` are design history. 
 
 ## Public contracts (L1)
 
-None. Every consumer is a Darkspyre repository. A breaking change fixes its consumers in the same unit and advances the release component of the version.
+None. Every consumer is a Darkspyre repository. A breaking change fixes its consumers in the same unit. It takes a release component one above the last published version's, and a repository version already above that stays.
 
 ## Project laws
 
