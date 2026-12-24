@@ -372,6 +372,9 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         LlmAgentTurnRequest turn;
         string turnId;
         LlmAgentContext projected;
+        LlmAgentContextEntry? user = null;
+        bool attach = false, clearedEmpty = false;
+        string contextText = string.Empty;
         lock (_sync)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -383,15 +386,15 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             turnId = NewId();
             // The turn context attaches only when it differs from the last copy still in history, so history is
             // never rewritten to add or remove it. Empty input appends no user entry unless the context attaches.
-            string contextText = TextContent(turn.TurnContext);
-            bool attach = turn.TurnContext.Count > 0 && ShouldAttachContext(contextText);
-            LlmAgentContextEntry? user;
+            // The remembered fields update only where the projected context is installed, so a failed or
+            // cancelled measurement keeps them as they were.
+            contextText = TextContent(turn.TurnContext);
+            attach = turn.TurnContext.Count > 0 && ShouldAttachContext(contextText);
+            clearedEmpty = !attach && _lastAttachedContext is not null && turn.TurnContext.Count == 0;
             if (attach) user = new LlmAgentContextEntry(NewId(), turnId, SentMessage(turn));
-            else if (_lastAttachedContext is not null && turn.TurnContext.Count == 0)
+            else if (clearedEmpty)
             {
                 // The block became empty after a non-empty one: say the earlier context no longer applies.
-                _lastAttachedContext = null;
-                _lastAttachedEntryId = null;
                 string inputText = TextContent(turn.Input);
                 user = new LlmAgentContextEntry(NewId(), turnId, new("user", inputText.Length == 0
                     ? "The earlier turn context no longer applies."
@@ -399,7 +402,6 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             }
             else user = turn.Input.Count == 0 && turn.Attachments.Count == 0
                 ? null : new LlmAgentContextEntry(NewId(), turnId, UserMessage(turn));
-            if (attach && user is not null) { _lastAttachedContext = contextText; _lastAttachedEntryId = user.Id; }
             projected = user is null ? _context : Append(_context, user);
             // The turn holds the session while its request is measured, so the context cannot change meanwhile.
             _segmentActive = true;
@@ -420,6 +422,8 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
                     Telemetry = turn.Telemetry is { } carrier ? new(_callerServices?.Telemetry, carrier) : null
                 };
                 _context = projected;
+                if (attach && user is not null) { _lastAttachedContext = contextText; _lastAttachedEntryId = user.Id; }
+                else if (clearedEmpty) { _lastAttachedContext = null; _lastAttachedEntryId = null; }
                 _run = run;
                 segment = StartSegment(run, cancellationToken);
                 started = true;
@@ -451,8 +455,6 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
         ArgumentNullException.ThrowIfNull(turnContext);
         ArgumentNullException.ThrowIfNull(attachments);
         LlmAgentTurnRequest steer = ClientTools.Snapshot(new LlmAgentTurnRequest { Input = input, TurnContext = turnContext, Attachments = attachments });
-        LlmChatMessage message = SentMessage(steer);
-        if (message.Content.Length == 0 && attachments.Count == 0) throw new ArgumentException("Steering requires input.");
         lock (_sync)
         {
             ThrowIfDisposed();
@@ -464,12 +466,16 @@ internal sealed class ManagedAgentSession : ILlmAgentSession
             foreach (LlmMessageAttachment attachment in attachments)
                 if (LlmRequestNormalizer.Omission(attachment, capabilities, _callerServices?.Resources is not null) is { } reason)
                     throw new NotSupportedException(reason);
-            // As with a turn, the steer carries the turn context only when it differs from the last attached
-            // copy still in history or the newest queued steer.
+            // As with a turn, the steer carries the turn context only when it differs from the newest queued
+            // steer that carries a block, or, when no queued steer carries one, from the last copy in history.
             string contextText = TextContent(steer.TurnContext);
-            bool attach = steer.TurnContext.Count > 0 && ShouldAttachContext(contextText)
-                && !run.Steering.Any(queued => queued.Attached && queued.ContextText == contextText);
-            run.Steering.Enqueue((steerId, attach ? message : UserMessage(steer), attach, attach ? contextText : null));
+            (string SteerId, LlmChatMessage Message, bool Attached, string? ContextText)? newestCarrying =
+                run.Steering.Reverse().FirstOrDefault(queued => queued.Attached);
+            bool attach = steer.TurnContext.Count > 0 && (newestCarrying is { } carrying
+                ? carrying.ContextText != contextText : ShouldAttachContext(contextText));
+            LlmChatMessage queued = attach ? SentMessage(steer) : UserMessage(steer);
+            if (queued.Content.Length == 0 && attachments.Count == 0) throw new ArgumentException("Steering requires input.");
+            run.Steering.Enqueue((steerId, queued, attach, attach ? contextText : null));
             return Task.CompletedTask;
         }
     }
