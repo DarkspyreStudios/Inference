@@ -15,6 +15,8 @@ public sealed record SetupEditorState(bool HasUnsavedChanges, bool HasPendingInp
 internal sealed class SetupEditorInputState
 {
     private readonly Dictionary<string, Input> _inputs = new(StringComparer.Ordinal);
+    /// <summary>Counts setup actions and status refreshes; choices that need consent reload when it changes.</summary>
+    public int ChoiceReloads { get; set; }
     internal sealed class Input
     {
         public string Text { get; set; } = string.Empty;

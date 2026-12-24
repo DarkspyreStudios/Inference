@@ -236,6 +236,7 @@ public sealed class InferenceSettingsEditor : UserControl
             if (this.closed) return;
             // A refresh can change the fields, such as a model choice's install chips; the choices reload as after an action.
             this.editVersion++;
+            this.inputs.ChoiceReloads++;
             this.inputs.Reconcile(this.settings);
             this.Changed();
         });
@@ -878,6 +879,7 @@ public sealed class InferenceSettingsEditor : UserControl
         if (this.closed) return;
         // An action can change values, such as a sign-in credential or a resolved pack.
         this.editVersion++;
+        this.inputs.ChoiceReloads++;
         this.inputs.Reconcile(this.settings);
         if (this.validation.Issues.Count > 0) this.validation = this.settings.Validate();
         this.Changed();

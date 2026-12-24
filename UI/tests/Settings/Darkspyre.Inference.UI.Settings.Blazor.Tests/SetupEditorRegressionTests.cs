@@ -55,6 +55,33 @@ public sealed class SetupEditorRegressionTests : BunitContext
         Assert.Contains("Load more", more.Markup, StringComparison.Ordinal);
     }
 
+    /// <summary>A list whose load needs consent loads when its field appears, on Refresh choices and after a status
+    /// refresh. Typing in that field or in another one does not load it.</summary>
+    [Fact]
+    public async Task TypingDoesNotReloadChoicesThatNeedConsent()
+    {
+        var settings = new TestSettings
+        {
+            ChoiceCapabilities = SetupChoiceCapabilities.Searchable, ChoiceSideEffects = SetupSideEffect.Network, ManualChoice = true
+        };
+        var manager = new TestManager(new Target()) { Loader = (_, _) => Task.FromResult(new SetupChoicePage([])) };
+        IRenderedComponent<InferenceSettingsEditor> editor = Editor(settings, manager);
+        IRenderedComponent<SetupFieldInput> choice = Field(editor, "choice");
+        choice.WaitForAssertion(() => Assert.Equal(1, manager.ChoiceCalls));
+
+        foreach (string id in new[] { "choice", "name" })
+        {
+            IRenderedComponent<Input> input = Field(editor, id).FindComponent<Input>();
+            await input.InvokeAsync(() => input.Instance.ValueChanged.InvokeAsync("typed"));
+        }
+        Assert.Equal(1, manager.ChoiceCalls);
+
+        Click(choice, "Refresh choices");
+        choice.WaitForAssertion(() => Assert.Equal(2, manager.ChoiceCalls));
+        manager.RaiseStatusChanged();
+        choice.WaitForAssertion(() => Assert.Equal(3, manager.ChoiceCalls));
+    }
+
     private static (TestSettings Settings, TestManager Manager) New(Target? target = null) =>
         (new TestSettings(), new TestManager(target ?? new Target()));
     private IRenderedComponent<InferenceSettingsEditor> Editor(TestSettings settings, TestManager manager, List<SetupEditorState>? states = null) =>
@@ -87,6 +114,8 @@ public sealed class SetupEditorRegressionTests : BunitContext
         private SetupSecretEditKind _secret;
         public string Callback { get; private set; } = string.Empty;
         public SetupChoiceCapabilities ChoiceCapabilities { get; init; } = SetupChoiceCapabilities.Bounded;
+        public SetupSideEffect ChoiceSideEffects { get; init; }
+        public bool ManualChoice { get; init; }
         public void StartDevice(string code) => Interaction = new SetupDeviceAuthorization(new("https://device.test/"), code, null,
             new("continue", "Continue", SetupActionPurpose.ContinueAuthentication, SetupSideEffect.Network),
             new("cancel", "Cancel", SetupActionPurpose.CancelAuthentication, SetupSideEffect.None));
@@ -105,8 +134,8 @@ public sealed class SetupEditorRegressionTests : BunitContext
             new SetupIntegerField(new("count", "Count"), _count, 2, value => Edit(() => _count = value)),
             new SetupDecimalField(new("amount", "Amount"), _amount, 1.5m, value => Edit(() => _amount = value), 0, 10, 0.1m),
             new SetupSecretField(new("secret", "Secret"), true, _secret, value => Edit(() => _secret = value.Kind)),
-            new SetupChoiceField(new("choice", "Choice"), _choice, "a", value => Edit(() => _choice = value), false,
-                capabilities: ChoiceCapabilities)
+            new SetupChoiceField(new("choice", "Choice"), _choice, "a", value => Edit(() => _choice = value), ManualChoice,
+                ChoiceSideEffects, ChoiceCapabilities)
         ])]), new("second", "Second step", "Edit", [new("second-fields", "Fields",
             [new SetupUriField(new("second-url", "Second URL"), _secondEndpoint, null, value => Edit(() => _secondEndpoint = value))])])];
         protected override IReadOnlyList<SetupActionDescriptor> CreateActions() => [];
