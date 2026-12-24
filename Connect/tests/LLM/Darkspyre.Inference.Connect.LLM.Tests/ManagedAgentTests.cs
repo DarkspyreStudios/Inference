@@ -48,6 +48,47 @@ public sealed class ManagedAgentTests
         Assert.Equal("recovered", captured.Entries[^1].Message.Content);
     }
 
+    /// <summary>History keeps exactly what was sent: an unchanged turn context attaches once, a changed one attaches again,
+    /// including a return to an earlier block and a block that loses its first part.</summary>
+    [Fact]
+    public async Task TurnContextAttachesOnlyWhenItChanges()
+    {
+        var harness = new Harness();
+        for (int i = 0; i < 5; i++) harness.Results.Enqueue(Done("answer" + i));
+        await using var session = harness.Create();
+
+        LlmAgentTurnRequest WithContext(string text, string context) =>
+            Turn(text) with { TurnContext = [new LlmAgentTextContent(context)] };
+        await Read(session.RunTurnAsync(WithContext("hello", "facts")));
+        await Read(session.RunTurnAsync(WithContext("again", "facts")));
+        await Read(session.RunTurnAsync(WithContext("more", "updated facts")));
+        await Read(session.RunTurnAsync(WithContext("back", "facts")));
+        await Read(session.RunTurnAsync(WithContext("shorter", "facts")));
+
+        Assert.Equal("hello\n\nfacts", harness.Requests[0].Messages[^1].Content);
+        Assert.Equal("again", harness.Requests[1].Messages[^1].Content);
+        Assert.Equal("more\n\nupdated facts", harness.Requests[2].Messages[^1].Content);
+        Assert.Equal("back\n\nfacts", harness.Requests[3].Messages[^1].Content);
+        Assert.Equal("shorter", harness.Requests[4].Messages[^1].Content);
+        LlmAgentContext captured = await session.CaptureContextAsync();
+        Assert.Equal("hello\n\nfacts", captured.Entries[0].Message.Content);
+        Assert.Equal("again", captured.Entries[2].Message.Content);
+
+        // A steer carrying the unchanged block does not attach it again.
+        var gate = new TaskCompletionSource();
+        harness.Gate = gate;
+        harness.Results.Enqueue(Done("steered"));
+        IAsyncEnumerator<LlmAgentEvent> enumerator = session.RunTurnAsync(WithContext("steer-me", "facts")).GetAsyncEnumerator();
+        await enumerator.MoveNextAsync();
+        string turnId = Assert.IsType<LlmAgentTurnStartedEvent>(enumerator.Current).TurnId;
+        await session.SteerAsync(turnId, "steer-1", [new LlmAgentTextContent("more please")],
+            [new LlmAgentTextContent("facts")], [], CancellationToken.None);
+        gate.SetResult();
+        while (await enumerator.MoveNextAsync()) { }
+        await enumerator.DisposeAsync();
+        Assert.Equal("more please", harness.Requests[^1].Messages[^1].Content);
+    }
+
     private static LlmChatResult Done(string text = "done", string? modelId = null) =>
         new() { Diagnostics = new(200, null, null), Text = text, Status = LlmCompletionStatus.Completed, ModelId = modelId };
 
@@ -355,6 +396,8 @@ public sealed class ManagedAgentTests
         using var handler = new DirectCodexTests.Handler(_ => DirectCodexTests.Sse(++posts == 1 ? """
             data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"call","name":"ALIAS","arguments":"{\"q\":1}"}}
 
+            data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc2","call_id":"cut","name":"ALIAS","arguments":"{\"q\":"}}
+
             data: {"type":"response.completed","response":{"status":"completed","output":[],"id":"r"}}
 
             """.Replace("ALIAS", alias, StringComparison.Ordinal) : DirectCodexTests.Completed));
@@ -402,6 +445,16 @@ public sealed class ManagedAgentTests
         Assert.Equal(3, handler.Bodies.Count);
         Assert.Single(calls);
         CheckImages(JsonNode.Parse(handler.Bodies[2])!, hasToolResult: true);
+        // A call whose arguments were cut off is rejected to the model, shown as failed, and replayed as an empty object.
+        LlmAgentToolEvent rejected = Assert.Single(events.OfType<LlmAgentToolEvent>(), item => item.ItemId == "cut");
+        Assert.Equal(("failed", "{\"q\":"), (rejected.Status, rejected.Arguments.GetString()));
+        foreach (string body in handler.Bodies.Skip(1))
+        {
+            JsonObject[] cut = [.. JsonNode.Parse(body)!["input"]!.AsArray().OfType<JsonObject>()
+                .Where(item => item["call_id"]?.GetValue<string>() == "cut")];
+            Assert.Equal("{}", cut[0]["arguments"]!.GetValue<string>());
+            Assert.Contains("arguments were rejected", cut[1]["output"]!.ToJsonString(), StringComparison.Ordinal);
+        }
 
         void CheckImages(JsonNode payload, bool hasToolResult)
         {
@@ -414,7 +467,7 @@ public sealed class ManagedAgentTests
             Assert.True(JsonNode.DeepEquals(expected, attachment));
             if (!hasToolResult) return;
             JsonObject output = Assert.Single(payload["input"]!.AsArray().OfType<JsonObject>(),
-                item => item["type"]?.GetValue<string>() == "function_call_output");
+                item => item["type"]?.GetValue<string>() == "function_call_output" && item["call_id"]?.GetValue<string>() == "call");
             JsonObject image = Assert.Single(output["output"]!.AsArray().OfType<JsonObject>(),
                 part => part["type"]?.GetValue<string>() == "input_image");
             Assert.True(JsonNode.DeepEquals(expected, image));
@@ -530,6 +583,8 @@ public sealed class ManagedAgentTests
         public bool ExposeBeforeFailure { get; init; }
         /// <summary>Ends the scripted model stream without a completion for the local missing-answer path.</summary>
         public bool EndWithoutCompletion { get; init; }
+        /// <summary>When set, the stream waits on this gate after recording the request, so a test can steer mid-turn.</summary>
+        public TaskCompletionSource? Gate { get; set; }
         /// <summary>The provider capabilities the session sees; null uses the default fixture.</summary>
         public LlmProviderCapabilities? Capabilities { get; init; }
         public static LlmConnection Connection { get; } =
@@ -584,6 +639,7 @@ public sealed class ManagedAgentTests
                 yield break;
             }
             Requests.Add(request);
+            if (Gate is { } gate) await gate.Task.ConfigureAwait(false);
             if (ExposeBeforeFailure) { yield return new LlmTextDeltaEvent("partial"); }
             if (StartsHostedCall) { yield return new LlmHostedToolCallStartedEvent("image-1", LlmHostedToolKind.ImageGeneration, "image_generation"); }
             Exception? failure = RequestFailure is null ? Failure : RequestFailure(Requests.Count);

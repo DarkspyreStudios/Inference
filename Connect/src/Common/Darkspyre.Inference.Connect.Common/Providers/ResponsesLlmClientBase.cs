@@ -401,7 +401,10 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
     protected virtual TimeProvider StreamClock => TimeProvider.System;
 
     /// <summary>Whether a non-overflow stream error is classified as interrupted and eligible for replay.</summary>
-    protected virtual bool RetriesStreamError(JsonElement errorEvent) => false;
+    protected virtual bool RetriesStreamError(JsonElement errorEvent) =>
+        // A gateway's bare error object whose code asks for a later attempt interrupts the stream; any other is final.
+        LlmJson.GetString(errorEvent, "type") is null && LlmJson.GetObject(errorEvent, "error") is { } bare
+            && LlmJson.GetInt(bare, "code") is 429 or 502 or 503 or 504;
 
     /// <summary>Observes an event before base handling; a returned exception ends the stream.</summary>
     protected virtual Exception? ObserveStreamEvent(string? type, JsonElement root, HttpResponseMessage response) => null;
@@ -623,6 +626,8 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
                         }
 
                     case "error":
+                    // A gateway reports its error as a bare error object, with no event type.
+                    case null when LlmJson.GetObject(root, "error") is not null:
                         throw StreamError(root, response, data, credential, secrets);
                 }
             }
@@ -1078,8 +1083,12 @@ internal abstract class ResponsesLlmClientBase(HttpClient http) : LlmClientBase(
         }
 
         LlmUsage? usage = ReadUsage(responseRoot);
+        JsonElement? failure = status == LlmCompletionStatus.Failed ? LlmJson.GetObject(responseRoot, "error") : null;
         return new LlmChatResult
         {
+            ErrorCode = failure is { } coded ? LlmJson.GetString(coded, "code") : null,
+            ErrorMessage = failure is { } failed && LlmJson.GetString(failed, "message") is { } failureMessage
+                ? SecretRedactor.Sanitize(failureMessage, credential, extraSecrets ?? []) : null,
             Text = finalText,
             ModelId = ObservedModel.Read(responseRoot, "model", Transport, connection, credential,
                 response.RequestMessage, observedModel, extraSecrets),

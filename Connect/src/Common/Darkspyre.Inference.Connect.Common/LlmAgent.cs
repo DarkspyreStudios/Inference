@@ -305,7 +305,7 @@ public sealed record LlmAgentTurnRequest
 
     /// <summary>
     /// Context sent after <see cref="Input"/> in this turn's user message, separated from it by a blank line. A session
-    /// that keeps its own context retains only <see cref="Input"/> once the turn ends, so a later turn never carries it.
+    /// that keeps its own context attaches it only when history does not already carry it, so history is never rewritten.
     /// </summary>
     /// <gotcha>A provider that keeps its own thread, such as a CLI, receives it with the input and may keep it.</gotcha>
     public IReadOnlyList<LlmAgentContent> TurnContext { get; init; } = [];

@@ -181,6 +181,9 @@ public sealed record LlmProviderCapabilities
             MaxStopSequences = overrides.MaxStopSequences ?? MaxStopSequences,
             SupportsToolUse = overrides.SupportsToolUse ?? SupportsToolUse,
             Tools = overrides.SupportsToolUse is InferenceSupport.Unsupported ? new() : Tools,
+            HostedTools = overrides.SupportsImageGenerationTool is InferenceSupport.Unsupported
+                ? HostedTools.Where(kind => kind != LlmHostedToolKind.ImageGeneration).ToFrozenSet()
+                : HostedTools,
             SupportsAgentSessions = Restrict(overrides.SupportsAgentSessions, SupportsAgentSessions),
             SupportsAgentToolUse = Intersect(Restrict(overrides.SupportsAgentSessions, SupportsAgentSessions),
                 Restrict(overrides.SupportsAgentToolUse, SupportsAgentToolUse)),
@@ -322,6 +325,10 @@ public sealed record LlmCapabilityOverrides
     /// <summary>Output token cap carried when the caller sets none; null carries none.</summary>
     /// <gotcha>Read only from a model's override. A value on the connection-wide record is ignored.</gotcha>
     public int? MaxOutputTokens { get; init; }
+
+    /// <summary>Unsupported stops offering the hosted image generation tool, for a server that refuses a request
+    /// naming it; an override cannot enable it. Null keeps the transport value.</summary>
+    public InferenceSupport? SupportsImageGenerationTool { get; init; }
 
     /// <summary>Supported offers the model's service tiers and sends the chosen tier; Unsupported offers none and sends
     /// none. Null takes the transport's default (B13).</summary>

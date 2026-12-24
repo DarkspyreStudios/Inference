@@ -382,6 +382,7 @@
             if (_disposed || !ReferenceEquals(settings, Settings)) { return; }
             // A refresh can change the fields, such as a model choice's install chips; the choices reload as after an action.
             _editVersion++;
+            _inputs.ChoiceReloads++;
             _inputs.Reconcile(Settings);
             StateHasChanged();
             await PublishAsync();
@@ -580,6 +581,7 @@
         _actionResult = outcome;
         // An action can change values, such as a sign-in credential or a resolved pack.
         _editVersion++;
+        _inputs.ChoiceReloads++;
         _inputs.Reconcile(Settings);
         RefreshValidation();
         StateHasChanged();

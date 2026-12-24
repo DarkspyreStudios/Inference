@@ -137,10 +137,13 @@ These public surfaces are deleted: `LlmProviderService.MeasureRequestAsync`, `Co
 
 **Turn settings.** `LlmAgentTurnRequest` carries `Instructions`, `Input` (may be empty), `TurnContext`, `Attachments`, `ModelId`,
 `ReasoningLevel`, `ServiceTier`, `SecurityAccess`, `AgentCount`, `OutputSchema`, `Temperature`, `MaxOutputTokens` and `ToolChoice`.
-`TurnContext` is sent after `Input` in the turn's user message, separated by a blank line. A managed session keeps
-it in that message while the turn runs, so every model step of the turn sends it, and returns the message to `Input`
-alone when the run ends; a later turn and a captured context never carry it. `SteerAsync`'s `turnContext` works the
-same way for a steer. Claude, Antigravity and Bedrock send it with the input; Claude's and Antigravity's own
+`TurnContext` is sent after `Input` in the turn's user message, separated by a blank line. A managed session attaches
+it only when it differs from the last copy still in history, so history is never rewritten: the same block stays in
+the earlier message it was sent on, a changed block attaches again on its own turn, and a compaction that drops the
+copy re-attaches it once in the running turn. The newest attached copy takes precedence, and a block that becomes
+empty after a non-empty one sends one line saying the earlier context no longer applies.
+`SteerAsync`'s `turnContext`
+works the same way for a steer. Claude, Antigravity and Bedrock send it with the input; Claude's and Antigravity's own
 conversation records keep `Input` alone, while each CLI's own thread keeps what it received. A managed session applies
 `ToolChoice` to the turn's first model step and `Auto` after it. Empty `Input` appends no user message: the turn
 sends the context as it is, and with an empty context the turn completes at once as `Completed`. A Claude turn
@@ -208,7 +211,8 @@ handler receives the arguments as the model sent them. Arguments that
 fail the check go back to the model as the error result `Tool '{name}' arguments were rejected:` followed by one
 `{location}: {message}` line per error, the handler does not run and the turn continues. A schema that cannot be
 checked lets the handler run. The tool event records the model's arguments as JSON when they parse, otherwise as a
-JSON string. Stored arguments may be any string; continuation state whose calls do not match the message, or whose
+JSON string. Arguments that are not a JSON object, such as cut-off text, are kept in history and in Responses and
+Anthropic replay state as `{}`, because a provider reads replayed arguments as JSON. Stored arguments may be any string; continuation state whose calls do not match the message, or whose
 arguments do not parse, is left out and counted. A handler failure reaches the model and the tool event as
 `{exception type}: {message} External outcome is unknown. Do not automatically replay.`, the message with the
 connection's credential and header values removed.
@@ -311,7 +315,10 @@ endpoint's host. On `api.openai.com` it comes from the built-in model profiles (
 levels, temperature and top-p, prompt-cache options, and the published context window and output limit. On any other
 host the profiles are not read, so a local model named like an OpenAI model gets no OpenAI facts: every service
 feature is Unknown, the reasoning level set is empty, and the prompt cache reports Unknown. Both list the image tool;
-OpenAI's endpoint also lists web search, code execution, document search and remote MCP (see "Hosted search").
+OpenAI's endpoint also lists web search, code execution, document search and remote MCP (see "Hosted search"). A
+server that refuses a request naming `image_generation`, as stock vLLM does, needs the model's "Image generation
+tool" support switch set to Unsupported (`SupportsImageGenerationTool` in the model's or the connection's overrides):
+the list then omits the tool, and managed sessions drop it from their requests.
 The listing is the service's own `/models`; on OpenAI's endpoint a model with no listed window takes its published
 window and output limit, and elsewhere the listed values are used as they are.
 The registered Responses client disables automatic redirects on its existing primary handler. A 3xx response
@@ -418,7 +425,7 @@ one option labelled "N (saved)". Choosing a row's limit stores or clears that mo
 per-model groups; a new connection takes its per-model values in Edit.
 
 Each row also carries the model's six kept request values (`Temperature`, `TopP`, `TopK`, `PresencePenalty`,
-`FrequencyPenalty` and `MaxOutputTokens` of `LlmCapabilityOverrides`, each null when unset), its 23 support switches
+`FrequencyPenalty` and `MaxOutputTokens` of `LlmCapabilityOverrides`, each null when unset), its 24 support switches
 and its reasoning levels, all stored in that model's `ModelCapabilityOverrides` entry. The table sets them through
 `SetValue(modelId, SetupModelValue, double?)`, which also sets the context length and thinking cap,
 `SetSwitch(modelId, switchName, SetupSupport)` and `SetReasoningLevels(modelId, levels)`. A refused edit returns an
@@ -557,6 +564,10 @@ policy permits three attempts for a 429, 502, 503, 504 or connection failure bef
 stream attempts with 1 and 2 second waits. A provider error that resource preparation wraps before any resource
 effect reaches the policy, too-long refusal handling and final message as the provider's own exception.
 
+A Responses stream may report an error as a bare error object with no event type, as a gateway does after it has
+answered 200. Code 429, 502, 503 or 504 counts as an interrupted stream; any other ends the step. When the attempts
+run out, the turn's message ends with the last reported reason.
+
 Grok supplies its own policy. Transient 5xx failures except 525 and 526, connection failures and interrupted streams
 get up to 15 sends. Waits start at 2 seconds, double to 30 seconds and carry ±20% jitter; the first connection
 failure waits 200 milliseconds. A positive `Retry-After` replaces that wait, capped at 30 seconds before jitter.
@@ -629,8 +640,9 @@ A route that accepts `None` disables reasoning. A model that cannot disable reas
 through the existing capability normalization. This budget applies only to summary requests; an ordinary turn's output cap
 remains the caller's choice. An `Incomplete`, `Failed` or `Refused`
 summary stops compaction without replacing the original context, including when the output cap ends the answer. Its usage
-and earlier completed parts' usage are retained. A summary request that runs past 10 minutes ends the compaction with
-`Compaction stopped: a summary request of about {tokens} tokens did not finish within 10 minutes. The context is unchanged.`
+and earlier completed parts' usage are retained. A summary request that runs past its limit, a 10-minute floor plus
+one minute per 25,000 tokens of the part, ends the compaction with
+`Compaction stopped: a summary request of about {tokens} tokens did not finish within {limit} minutes. The context is unchanged.`
 That failure keeps its cancellation exception as the inner cause. Only the part's fired limit receives that timeout label;
 other cancellations keep their original cause. On Codex a summary request that is refused as overloaded or whose stream is interrupted is sent
 again inside the session, up to three attempts. The working indicator shows `Pruning old context`, `Summarizing earlier messages` and
@@ -640,7 +652,8 @@ context emits `LlmAgentCompactedEvent` with the dropped-entry, shortened-output 
 `ProtectedResults = true` are never shortened or summarized. A result at or above the usable window ends the turn with
 `ProviderFailure` and `Compaction could not bring this request under the limit: {measured} tokens remain in a
 {usable}-token usable window. The current turn alone measures {mandatory} tokens.` A failed summary request ends the
-turn with the provider's message after the usage it reported; the context is unchanged.
+turn with the library's own message naming the status, and the incomplete reason when the request ended
+Incomplete, after the usage it reported; the context is unchanged.
 
 **Provider compaction.** A chat client that implements the internal `ILlmProviderCompaction` and reports a model as
 compacted on the service side gets that model's compactions, at the same trigger and on `CompactNowAsync`: the
@@ -1107,7 +1120,7 @@ The package also includes `Darkspyre.Inference.Connect.TTS` for external
 PocketTTS HTTP synthesis and `Darkspyre.Inference.Connect.Audio` for external TangoFlux generation.
 They are included in the Connect product project, not separate NuGets. See
 [PocketTTS integration](#pockettts-speech) and
-[TangoFlux integration](#tangoflux-audio). The coordinated source package version is **11.22.0**.
+[TangoFlux integration](#tangoflux-audio). The coordinated source package version is **11.22.3**.
 
 The packages target .NET 11. Credentials
 for direct API transports remain owned by the host through `ILlmConnectionSource`; the connector
@@ -4366,7 +4379,7 @@ uncertain outcome requires readback first. The
 [generic editor example](../Common/examples/Darkspyre.Inference.Setup.Examples/README.md) compiles the
 same renderer against both Connect and Tensor. No UI framework is shipped in these packages.
 
-These contracts use the synchronized source package version 11.22.0. The old LLM setup-input/action description
+These contracts use the synchronized source package version 11.22.3. The old LLM setup-input/action description
 types were replaced by Common setup contracts in the 11.3.0-rc.1 breaking-contract release.
 Settings objects carry provider-owned unsaved-change state, the current authentication interaction and
 explicit choice capabilities for the shared Settings editor.

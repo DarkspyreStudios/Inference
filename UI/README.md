@@ -68,6 +68,13 @@ the dialog and refresh its own list. Closing without Save discards the object. T
 When the manager implements `IInferenceSettingsStatusSource`, the editor listens to `StatusChanged`
 while it is shown. After each refresh it renders the new status and reloads its choice fields, so
 install chips follow the change.
+
+A choice field whose `ChoiceSideEffects` is not `None` asks the host for consent before each load. Such a
+list loads when the field appears, after a setup action or status refresh, and on Refresh choices or
+Search. An edit in the field keeps its list. An edit to another field drops the list without loading it,
+and the status line says to refresh. A field that becomes available after it appears, such as the Tensor
+Revision and Variant lists, waits for Refresh choices.
+A list that needs no consent reloads on every change.
 The status line shows each applicable `SetupStatus` observation as a chip and is absent when none
 applies: "Signed in", "Not signed in" or "Sign-in not checked", and the same for Configured,
 Installed, Verified, Loaded and Ready. A stale observation reads as not checked; stored sign-in

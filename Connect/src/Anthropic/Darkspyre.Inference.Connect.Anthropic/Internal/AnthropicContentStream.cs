@@ -112,7 +112,8 @@ internal sealed class AnthropicContentStream
             return;
         }
 
-        block["input"] = JsonNode.Parse(arguments.ToString());
+        // This content is replayed; the call keeps the streamed text and is rejected when it is cut off.
+        block["input"] = JsonNode.Parse(ClientTools.ReplayArguments(arguments.ToString()));
     }
 
     private static void Append(JsonObject block, string name, string? delta)

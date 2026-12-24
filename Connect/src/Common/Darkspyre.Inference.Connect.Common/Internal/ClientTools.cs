@@ -27,6 +27,21 @@ internal static class ClientTools
     internal static string HandlerFailure(Exception error, LlmConnection connection) =>
         $"{error.GetType().Name}: {SecretRedactor.Sanitize(error.Message, LlmCredential.Parse(connection.Credential), connection.AdditionalHeaders.Values)} External outcome is unknown. Do not automatically replay.";
 
+    /// <summary>
+    /// What history replays for a call: the model's arguments when they are a JSON object, otherwise an empty object. A
+    /// provider reads replayed arguments as JSON, so cut-off text would fail this request and every later one. The call
+    /// itself keeps what the model sent, and its rejection is its tool result.
+    /// </summary>
+    internal static string ReplayArguments(string arguments)
+    {
+        try
+        {
+            if (JsonElement.Parse(arguments).ValueKind == JsonValueKind.Object) return arguments;
+        }
+        catch (JsonException) { }
+        return "{}";
+    }
+
     /// <summary>The 6.3 rejection text when the arguments failed the tool's schema, otherwise null.</summary>
     internal static string? ArgumentRejection(string toolName, StructuredOutput.Evaluation evaluation) =>
         evaluation is { Checked: true, Errors.Count: > 0 }

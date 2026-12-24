@@ -112,11 +112,15 @@ internal sealed class ConversationCompactor(
     private const string SummaryPrefix = "Summary of the earlier conversation:\n";
 
     /// <summary>
-    /// How long one summary request may take before the compaction fails. Ten minutes is well above a half-window part
-    /// of a 1M-token window, which a sound request summarizes in a few minutes, and ends a stalled request
-    /// (Brandon, 2026-10-18).
+    /// The floor of how long one summary request may take before the compaction fails, raised by one minute per
+    /// 25,000 tokens of the part. A half-window part of a 1M-token window is a slow backend's tens of minutes, not a
+    /// stall. Only Grok has a stream idle timeout; on other routes this limit also ends a stalled request
+    /// (Brandon, 2026-10-18; scaled 2026-12-24).
     /// </summary>
     internal TimeSpan PartTimeout { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>The limit for a part of <paramref name="tokens"/> tokens: the floor plus one minute per 25,000.</summary>
+    internal TimeSpan PartLimit(long tokens) => TimeSpan.FromMinutes(PartTimeout.TotalMinutes + tokens / 25_000.0);
 
     /// <summary>
     /// Compacts the context toward <see cref="CompactionLimits.TargetTokens"/>. Calls <paramref name="stage"/> with
@@ -366,9 +370,9 @@ internal sealed class ConversationCompactor(
     /// <summary>
     /// One side request per part, one at a time, so a compaction never sends a burst of large requests on one account.
     /// Each part's words are in proportion to its size. The first failure ends the compaction, and so does a request
-    /// that runs past <see cref="PartTimeout"/>.
+    /// that runs past its <see cref="PartLimit"/>.
     /// </summary>
-    /// <exception cref="CompactionFailedException">A summary request ran past <see cref="PartTimeout"/>.</exception>
+    /// <exception cref="CompactionFailedException">A summary request ran past its <see cref="PartLimit"/>.</exception>
     private async Task<List<(string Text, long Tokens)>> SummarizePartsAsync(List<(string Text, long Tokens)> parts,
         string modelId, int words, UsageSum usage, CancellationToken cancellationToken)
     {
@@ -377,7 +381,7 @@ internal sealed class ConversationCompactor(
         foreach ((string text, long tokens) in parts)
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(PartTimeout);
+            limit.CancelAfter(PartLimit(tokens));
             LlmChatResult result;
             try
             {
@@ -387,14 +391,17 @@ internal sealed class ConversationCompactor(
             catch (OperationCanceledException failure) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
                 throw new CompactionFailedException(
-                    $"Compaction stopped: a summary request of about {tokens} tokens did not finish within {PartTimeout.TotalMinutes:0} "
+                    $"Compaction stopped: a summary request of about {tokens} tokens did not finish within {PartLimit(tokens).TotalMinutes:0} "
                     + "minutes. The context is unchanged.", usage.Total, failure);
             }
             usage.Add(result.Usage);
             if (result.Status is LlmCompletionStatus.Incomplete or LlmCompletionStatus.Failed or LlmCompletionStatus.Refused)
                 throw new CompactionFailedException(
-                    $"Compaction stopped: a summary request ended with {result.Status} status. The context is unchanged.",
-                    usage.Total, null);
+                    $"Compaction stopped: a summary request ended with {result.Status} status"
+                    + (result.Status == LlmCompletionStatus.Incomplete
+                        && ManagedFailure.Label(result.IncompleteReason) is { } reason
+                        ? $" (incomplete reason: {reason})" : string.Empty)
+                    + ". The context is unchanged.", usage.Total, null);
             summaries.Add((result.Text, await EstimateAsync(result.Text, cancellationToken).ConfigureAwait(false)));
         }
         return summaries;

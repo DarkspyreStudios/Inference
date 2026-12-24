@@ -272,8 +272,10 @@ internal sealed class LlmResourcePreparation : IAsyncDisposable
             InferenceResourceCommitOutcome.NotAttempted);
         return error is OperationCanceledException
             ? new InferenceResourceOperationCanceledException(facts, token, error)
+            // The person reads this message, not the inner exception, so it names the cause.
             : new InferenceResourceOperationException(InferenceFailureCode.ExecutionFailed,
-                "The admitted resource operation failed.", facts, error);
+                $"The admitted resource operation failed: {error.GetType().Name}: {SecretRedactor.Sanitize(error.Message, null)}",
+                facts, error);
     }
 
 

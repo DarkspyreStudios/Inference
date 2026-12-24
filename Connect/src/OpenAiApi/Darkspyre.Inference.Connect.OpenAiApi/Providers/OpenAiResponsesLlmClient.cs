@@ -65,7 +65,7 @@ internal sealed class OpenAiResponsesLlmClient(HttpClient http)
         {
             ChoiceModes = new[] { LlmToolChoiceMode.Auto, LlmToolChoiceMode.None, LlmToolChoiceMode.Required, LlmToolChoiceMode.Specific }.ToFrozenSet()
         },
-        // The service attempts the image tool; the local server ignores it without error (P1-B2 Unknown).
+        // Offered by default. Some servers, such as stock vLLM, refuse a request naming it; the model's override removes it.
         HostedTools = new[] { LlmHostedToolKind.ImageGeneration }.ToFrozenSet(),
         SupportsAccountUsage = InferenceSupport.Unsupported,
         SupportsAgentSessions = InferenceSupport.Supported,
