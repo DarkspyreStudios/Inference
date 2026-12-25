@@ -5,11 +5,11 @@ using Xunit;
 
 namespace Darkspyre.Inference.UI.Settings.Avalonia.Tests;
 
-/// <summary>The actions each step shows, the installed-tool checklist and the test that follows a model choice.</summary>
+/// <summary>The actions each step shows, the installed-tool checklist and the model test.</summary>
 public sealed class StepActionTests
 {
     [Fact]
-    public Task ChoosingAModelRunsTheTest() => EditorSession.RunAsync(async () =>
+    public Task TheModelTestRunsOnlyWhenPressed() => EditorSession.RunAsync(async () =>
     {
         var manager = new Manager();
         InferenceSettingsEditor editor = Show(new TwoStepSettings(), manager);
@@ -18,6 +18,8 @@ public sealed class StepActionTests
         await EditorSession.WaitForAsync(() => models.ItemsSource is IEnumerable<SetupChoice> loaded && loaded.Any());
 
         models.SelectedItem = ((IEnumerable<SetupChoice>)models.ItemsSource!).Single();
+        Assert.Empty(manager.Runs);
+        EditorSession.Click(EditorSession.Button(editor, "Test model"));
 
         await EditorSession.WaitForAsync(() => manager.Runs.SequenceEqual(["test"]));
         string text = EditorSession.TextOf(editor);

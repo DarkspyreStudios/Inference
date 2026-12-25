@@ -102,3 +102,22 @@
     -webkit-user-select: all;
     user-select: all;
 }
+
+.inference-settings-editor__issues {
+    color: var(--color-destructive);
+}
+
+.inference-settings-editor__form,
+.inference-settings-editor__block {
+    display: grid;
+    gap: var(--inference-settings-group-gap, .75rem);
+    min-width: 0;
+}
+
+.inference-settings-editor__form {
+    gap: 1.125rem;
+}
+
+.inference-settings-editor__block > * {
+    margin-block: 0;
+}

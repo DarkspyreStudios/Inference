@@ -37,15 +37,19 @@
         </nav>
     }
 
-    @if (CurrentStep is { } step)
+    @if (UsesForm)
+    {
+        @FormView(Settings.EditForm!)
+    }
+    else if (CurrentStep is { } step)
     {
         @* The first of several steps is the connection step: its instructions say what the connection is. *@
         bool connection = _stepIndex == 0 && Steps.Count > 1;
         RenderFragment? moreOptions = _stepIndex == 0 ? MoreOptionsContent : null;
         bool moreOptionsPlaced = moreOptions is not null && step.Sections.Any(section => section.IsAdvanced && section.Title == MoreOptionsTitle);
         <div class="inference-settings-editor__step">
-            @* The step list above names and marks the current step; a single step, a step shown as a tab, or a step under the
-               host's own strip has no list. *@
+            @* The step list above names and marks the current step; a single step or a step under the host's own strip has
+               no list. *@
             @if (!ShowsStepList) { <h3>@step.Title</h3> }
             @if (!string.IsNullOrWhiteSpace(step.Instructions))
             {
@@ -57,8 +61,9 @@
             {
                 @if (section.IsAdvanced)
                 {
-                    <details class="inference-settings-editor__section" open="@IsOpen(step.Id + "/" + section.Title, HasErrors(section))">
-                        <summary>@section.Title</summary>
+                    string key = step.Id + "/" + section.Title;
+                    <details class="inference-settings-editor__section" open="@IsOpen(key, HasErrors(section))">
+                        <summary @onclick="() => Toggle(key)" @onclick:preventDefault>@section.Title</summary>
                         <div class="inference-settings-editor__fields">
                             @foreach (var field in section.Fields.Where(value => value.Description.IsVisible))
                             { @FieldView(field) }
@@ -79,8 +84,9 @@
             }
             @if (moreOptions is not null && !moreOptionsPlaced)
             {
-                <details class="inference-settings-editor__section" open="@IsOpen(step.Id + "/" + MoreOptionsTitle, false)">
-                    <summary>@MoreOptionsTitle</summary>
+                string key = step.Id + "/" + MoreOptionsTitle;
+                <details class="inference-settings-editor__section" open="@IsOpen(key, false)">
+                    <summary @onclick="() => Toggle(key)" @onclick:preventDefault>@MoreOptionsTitle</summary>
                     <div class="inference-settings-editor__fields">@moreOptions</div>
                 </details>
             }
@@ -90,8 +96,9 @@
                 @* The connection step's troubleshooting shows only when asked. *@
                 @if (connection)
                 {
-                    <details class="inference-settings-editor__section" open="@IsOpen(step.Id + "/troubleshooting", false)">
-                        <summary>Trouble signing in?</summary>
+                    string key = step.Id + "/troubleshooting";
+                    <details class="inference-settings-editor__section" open="@IsOpen(key, false)">
+                        <summary @onclick="() => Toggle(key)" @onclick:preventDefault>Trouble signing in?</summary>
                         <p>@step.Troubleshooting</p>
                     </details>
                 }
@@ -109,7 +116,8 @@
     }
 
     @{
-        SetupStep? current = CurrentStep;
+        // The form has no current step; its blocks carry their own actions.
+        SetupStep? current = UsesForm ? null : CurrentStep;
         bool checklist = ShowsChecklist(current);
         SetupActionDescriptor[] stepActions = [.. StepActions(current)];
         SetupActionDescriptor? signIn = stepActions.FirstOrDefault(action => action.Purpose == SetupActionPurpose.Authenticate);
@@ -122,7 +130,332 @@
             && !(_actionResult is not null && _resultAction?.Id == action.Id && action.Purpose == SetupActionPurpose.Test))];
     }
 
-    @if (Settings.Interaction is { } interaction && !prerequisiteInChecklist)
+    @* In the form layout the interaction sits at the end of the group that asks for it. *@
+    @if (!UsesForm && !prerequisiteInChecklist && Settings.Interaction is { } interaction)
+    {
+        @InteractionView(interaction)
+    }
+
+    @if (checklist)
+    {
+        <section class="inference-settings-editor__checklist" aria-label="Setup checklist">
+            <p class="inference-settings-editor__checklist-item">@InstalledLine(current!)</p>
+            @if (signIn is not null)
+            { <SignInControl SignIn="signIn" SignOut="signOut" Busy="Busy" Run="RunActionAsync" /> }
+            else if (Settings.Interaction is SetupExternalPrerequisite prerequisite)
+            {
+                <p>@prerequisite.Instructions</p>
+                <div><Button Disabled="@Busy" OnClick="() => RunActionAsync(prerequisite.Recheck)">Check again</Button></div>
+            }
+            else if (stepActions.FirstOrDefault(action => action.Purpose == SetupActionPurpose.CheckPrerequisites) is { } check)
+            {
+                <div><Button Variant="Button.ButtonVariant.Outline" Disabled="@(Busy || !check.IsEnabled)"
+                             OnClick="() => RunActionAsync(check)">@check.DisplayName</Button></div>
+            }
+        </section>
+    }
+
+    @if (!checklist && signIn is not null)
+    {
+        <section class="inference-settings-editor__actions" aria-label="Sign-in">
+            <SignInControl SignIn="signIn" SignOut="signOut" Busy="Busy" Run="RunActionAsync" />
+        </section>
+    }
+
+    @if (tailActions.Length > 0)
+    {
+        @ActionsView(tailActions)
+    }
+
+    @if (_progress is not null)
+    {
+        <p class="inference-settings-editor__progress" role="status">@_progress.Stage: @_progress.Message@(_progress.Total is > 0 ? $" ({_progress.Completed} / {_progress.Total})" : string.Empty)</p>
+    }
+    @if (_actionCancellation is not null)
+    { <div><Button Variant="Button.ButtonVariant.Ghost" OnClick="CancelAction">Cancel operation</Button></div> }
+    @if (_actionResult is { } result)
+    {
+        bool test = _resultAction?.Purpose == SetupActionPurpose.Test;
+        <div class="inference-settings-editor__result" role="status">
+            @if (result.Issues is { Count: > 0 } failed) { <p>@failed[0].Message</p> }
+            else if (test && result.State == SetupActionState.Completed && result.Elapsed is { } elapsed)
+            { <p class="inference-settings-editor__result-title">@string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Test reply received in {elapsed.TotalSeconds:0.0} s")</p> }
+            else if (result.Message is null) { <p>@Describe(result.State)</p> }
+            @if (result.Message is { } message) { <p>@message</p> }
+            @if (test && _resultAction is { } again && Settings.Actions.FirstOrDefault(action => action.Id == again.Id) is { } retry)
+            { <div><Button Variant="Button.ButtonVariant.Outline" Disabled="@(Busy || !retry.IsEnabled)" OnClick="() => RunActionAsync(retry)">Test again</Button></div> }
+        </div>
+    }
+    @if (_commitResult is { } commit)
+    { <p role="status">@(commit.Issues is { Count: > 0 } refused ? refused[0].Message : Describe(commit.State))</p> }
+
+    @* The form has no steps to walk; its host saves through SaveAsync and places its own navigation. *@
+    @if (!UsesForm)
+    {
+        <div class="inference-settings-editor__navigation">
+            @if (_stepIndex > 0)
+            { <Button Variant="Button.ButtonVariant.Ghost" Disabled="@Busy" OnClick="PreviousStepAsync">Back</Button> }
+            @if (_stepIndex < Steps.Count - 1)
+            { <Button Disabled="@Busy" OnClick="NextStepAsync">Next</Button> }
+            @if (ShowSaveButton && _stepIndex >= Steps.Count - 1)
+            { <Button Disabled="@(!State.CanSave)" OnClick="SaveFromButtonAsync">Save settings</Button> }
+        </div>
+    }
+</section>
+</CascadingValue>
+@code {
+    /// <summary>The provider settings being edited, with their steps, fields, status and actions.</summary>
+    [Parameter, EditorRequired] public InferenceSettings Settings { get; set; } = default!;
+    /// <summary>The manager that validates and saves the settings and refreshes a running engine's status.</summary>
+    [Parameter, EditorRequired] public IInferenceSettingsManager Manager { get; set; } = default!;
+    /// <summary>The host that authorizes and runs provider actions, opens authorization pages in a browser and shows folders.</summary>
+    [Parameter, EditorRequired] public IInferenceSettingsInteractionHost Host { get; set; } = default!;
+    /// <summary>True shows a Save button on the last step; false leaves saving to the host through <see cref="SaveAsync"/>.</summary>
+    [Parameter] public bool ShowSaveButton { get; set; } = true;
+    /// <summary>False when the host already shows the provider's name and description in its own frame.</summary>
+    [Parameter] public bool ShowHeading { get; set; } = true;
+    /// <summary>False when the host treats the person's click as consent, so declared side effects need no label.</summary>
+    [Parameter] public bool ShowActionEffects { get; set; } = true;
+    /// <summary>Host content shown below the heading and above the status line.</summary>
+    [Parameter] public RenderFragment? IntroContent { get; set; }
+    /// <summary>Host content shown below the current step and above the issue list.</summary>
+    [Parameter] public RenderFragment? SupplementaryContent { get; set; }
+    /// <summary>
+    /// Host content drawn on the first step: at the end of its advanced section titled "More options", or in a
+    /// "More options" section of its own when the step has none.
+    /// </summary>
+    [Parameter] public RenderFragment? MoreOptionsContent { get; set; }
+    /// <summary>
+    /// False hides the numbered step list and shows the current step's title as its heading, while Back and Next stay.
+    /// A host that draws its own step strip from <see cref="CurrentStepIndex"/> and <see cref="StepChanged"/> sets it.
+    /// </summary>
+    [Parameter] public bool ShowStepList { get; set; } = true;
+    /// <summary>Raised after Save. A Committed result means the host closes the dialog.</summary>
+    [Parameter] public EventCallback<SetupCommitResult> CommitCompleted { get; set; }
+    /// <summary>Raised with the new step index each time the editor shows another step: Back, Next, a tab, or a refused save.</summary>
+    [Parameter] public EventCallback<int> StepChanged { get; set; }
+    /// <summary>Raised each time the editor's unsaved, pending, error or can-save state changes.</summary>
+    [Parameter] public EventCallback<SetupEditorState> StateChanged { get; set; }
+    /// <summary>True shows <see cref="InferenceSettings.EditForm"/> in place of the steps when it is not null.</summary>
+    [Parameter] public bool UseEditForm { get; set; }
+    /// <summary>Host content placed in a form group: at its start, or at its end.</summary>
+    [Parameter] public IReadOnlyList<SetupFormSlot> FormSlots { get; set; } = [];
+    /// <summary>The host's switches for the models table's On column; null hides the column.</summary>
+    [Parameter] public ModelSwitches? Switches { get; set; }
+    /// <summary>Raised with a passing action result or a switch message for the host to show as a toast.</summary>
+    [Parameter] public EventCallback<SetupNotice> Notice { get; set; }
+
+    private const string MoreOptionsTitle = "More options";
+    private InferenceSettings? _shown;
+    private IInferenceSettingsStatusSource? _statusSource;
+    private readonly SetupEditorInputState _inputs = new();
+    private readonly HashSet<string> _openSections = new(StringComparer.Ordinal);
+    // Steps whose checklist has run its automatic check.
+    private readonly HashSet<string> _checkedSteps = new(StringComparer.Ordinal);
+    private SetupEditorState? _lastPublishedState;
+    private int _lastPublishedStep;
+    private bool _saving;
+    private bool _running;
+    private long _editVersion;
+    private IReadOnlyList<SetupStep> Steps => Settings.Steps;
+    private SetupStep? CurrentStep => Steps is var steps && _stepIndex < steps.Count ? steps[_stepIndex] : null;
+    private int _stepIndex;
+    private SetupProgress? _progress;
+    // The device code already copied to the clipboard when it was shown, so each code is copied once.
+    private string? _copiedCode;
+    private string? _copyStatus;
+    private string? _linkStatus;
+    private SetupActionResult? _actionResult;
+    // The action whose result the tail shows, or null for a result no action produced.
+    private SetupActionDescriptor? _resultAction;
+    private SetupCommitResult? _commitResult;
+    private CancellationTokenSource? _actionCancellation;
+    private SetupValidation _validation = SetupValidation.Valid;
+    private bool _disposed;
+    private bool Busy => _running || _saving || Settings.IsSaved;
+    // The form layout replaces the steps when the settings declare an edit form and the host asks for it.
+    private bool UsesForm => UseEditForm && Settings.EditForm is not null;
+    private bool ShowsStepList => ShowStepList && Steps.Count > 1 && !UsesForm;
+    private bool _modelsLoaded;
+    // Advanced sections that have already opened themselves for an error, so the person can close them again.
+    private readonly HashSet<string> _erroredSections = new(StringComparer.Ordinal);
+    // The field a refused save brings into view, and the count of such requests.
+    private string? _focusField;
+    private int _focusRequest;
+
+    /// <summary>The editor's current unsaved, pending input, error, can-save and uncertain-save state.</summary>
+    public SetupEditorState State => new(Settings.HasUnsavedChanges || _inputs.HasPendingInput || Settings.SaveOutcomeUncertain,
+        _inputs.HasPendingInput, _inputs.Issues.Any(issue => issue.Severity == SetupIssueSeverity.Error),
+        !Busy && !_inputs.HasPendingInput && Settings.CanSave
+            && !AllIssues.Any(issue => issue.Severity == SetupIssueSeverity.Error), Settings.SaveOutcomeUncertain);
+
+    /// <summary>The index in <see cref="InferenceSettings.Steps"/> of the step the editor shows.</summary>
+    public int CurrentStepIndex => _stepIndex;
+
+    private IReadOnlyList<SetupIssue> AllIssues => _validation.Issues.Concat(_inputs.Issues).Distinct().ToArray();
+    private IReadOnlyList<SetupIssue> VisibleIssues => AllIssues.Where(issue => issue.StepId is null || issue.StepId == CurrentStep?.Id).ToArray();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ReferenceEquals(_shown, Settings) && ReferenceEquals(_statusSource, Manager as IInferenceSettingsStatusSource)) { return; }
+        if (_statusSource is not null) { _statusSource.StatusChanged -= OnStatusChanged; }
+        _shown = Settings;
+        _statusSource = Manager as IInferenceSettingsStatusSource;
+        if (_statusSource is not null) { _statusSource.StatusChanged += OnStatusChanged; }
+        _stepIndex = 0;
+        _lastPublishedStep = 0;
+        _progress = null;
+        _actionResult = null;
+        _resultAction = null;
+        _commitResult = null;
+        _actionCancellation = null;
+        _validation = SetupValidation.Valid;
+        _inputs.Clear();
+        _checkedSteps.Clear();
+        _openSections.Clear();
+        _erroredSections.Clear();
+        _modelsLoaded = false;
+        _focusField = null;
+        _copiedCode = null;
+        _copyStatus = null;
+        _linkStatus = null;
+        _saving = false;
+        _running = false;
+        _lastPublishedState = null;
+        _editVersion++;
+        await PublishStateAsync();
+    }
+
+    // A device code is copied the first time it is shown, and a checklist step runs its check the first time it is shown.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed) { return; }
+        if (Settings.Interaction is SetupDeviceAuthorization device && device.UserCode != _copiedCode)
+        {
+            await CopyCodeAsync(device.UserCode);
+            StateHasChanged();
+        }
+        if (!UsesForm && CurrentStep is { } step && ShowsChecklist(step) && !Busy && _checkedSteps.Add(step.Id))
+        {
+            await RunCheckAsync(StepActions(step));
+        }
+        // The form reads the cached model list once, when it is first shown.
+        if (UsesForm && !_modelsLoaded) { await LoadModelsOnceAsync(); }
+    }
+
+    private async Task LoadModelsOnceAsync()
+    {
+        _modelsLoaded = true;
+        InferenceSettings settings = Settings;
+        try
+        {
+            Task<SetupEditResult> loading = Manager.LoadModelsAsync(settings, refresh: false, CancellationToken.None);
+            StateHasChanged();
+            SetupEditResult result = await loading;
+            if (!_disposed && ReferenceEquals(settings, Settings)) { await OnFieldEditedAsync(result); }
+        }
+        catch (Exception) { /* The listing keeps its state; the table's status line shows what the load reported. */ }
+        if (!_disposed) { StateHasChanged(); }
+    }
+
+    // The provider reported a change, such as a running engine or its model list; the editor reads the new state and renders it.
+    private void OnStatusChanged(object? sender, EventArgs args)
+    {
+        if (_disposed) { return; }
+        InferenceSettings settings = Settings;
+        IInferenceSettingsStatusSource? source = _statusSource;
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed || source is null || !ReferenceEquals(settings, Settings)) { return; }
+            try { await source.RefreshStatusAsync(settings); }
+            catch (Exception) { return; }
+            if (_disposed || !ReferenceEquals(settings, Settings)) { return; }
+            // A refresh can change the fields, such as a model choice's install chips; the choices reload as after an action.
+            _editVersion++;
+            _inputs.ChoiceReloads++;
+            _inputs.Reconcile(Settings);
+            StateHasChanged();
+            await PublishAsync();
+        });
+    }
+
+    // An install status field shows as its card; every other field shows its input.
+    private RenderFragment FieldView(SetupField field) => field is SetupInstallStatusField install
+        ? @<SetupInstallStatusCard @key="(Settings, field.Description.Id)" Status="@install.Status" Label="@install.Description.DisplayName"
+                                   Disabled="@Busy" Run="RunActionAsync" Reveal="RevealAsync" />
+        : @<SetupFieldInput @key="(Settings, field.Description.Id)" Field="field" Settings="Settings" Manager="Manager"
+                            EditVersion="_editVersion" Host="Host" Issues="AllIssues" Disabled="@Busy"
+                            Edited="OnFieldEditedAsync" Switches="Switches" Notice="Notice"
+                            FocusRequest="@(field.Description.Id == _focusField ? _focusRequest : 0)" />;
+
+    // A collapsed section that stays open across redraws once the person opens it, and opens itself for an error.
+    private bool IsOpen(string key, bool hasErrors)
+    {
+        if (!hasErrors) { _erroredSections.Remove(key); }
+        else if (_erroredSections.Add(key)) { _openSections.Add(key); }
+        return _openSections.Contains(key);
+    }
+
+    private void Toggle(string key)
+    {
+        if (!_openSections.Remove(key)) { _openSections.Add(key); }
+    }
+
+    // One edit form: each block's title and description, its groups, and the block's actions at its end.
+    private RenderFragment FormView(SetupForm form) => __builder =>
+    {
+        <div class="inference-settings-editor__form">
+            @foreach (var block in form.Blocks)
+            {
+                <div class="inference-settings-editor__block" @key="block.Id">
+                    <h3>@block.Title</h3>
+                    @if (!string.IsNullOrWhiteSpace(block.Description)) { <p>@block.Description</p> }
+                    @foreach (var group in block.Groups)
+                    {
+                        @FormGroup(group)
+                    }
+                    @{ SetupActionDescriptor[] actions = [.. block.ActionIds.Select(id => Settings.Actions.FirstOrDefault(action => action.Id == id)).OfType<SetupActionDescriptor>()]; }
+                    @if (actions.Length > 0) { @ActionsView(actions) }
+                </div>
+            }
+        </div>
+    };
+
+    // One form group: its section title as a subheading (none when the section has no title), its slots and fields, and
+    // the interaction at its end when the group asks for it.
+    private RenderFragment FormGroup(SetupFormGroup group) => __builder =>
+    {
+        SetupSection section = group.Section;
+        if (section.IsAdvanced)
+        {
+            string key = section.Id + "/" + section.Title;
+            <details class="inference-settings-editor__section" open="@IsOpen(key, HasErrors(section))">
+                <summary @onclick="() => Toggle(key)" @onclick:preventDefault>@section.Title</summary>
+                @FormGroupBody(group)
+            </details>
+        }
+        else
+        {
+            <section class="inference-settings-editor__section" aria-label="@section.Title">@FormGroupBody(group)</section>
+        }
+    };
+
+    private RenderFragment FormGroupBody(SetupFormGroup group) => __builder =>
+    {
+        if (!string.IsNullOrWhiteSpace(group.Section.Title)) { <h4>@group.Section.Title</h4> }
+        <div class="inference-settings-editor__fields">
+            @foreach (var slot in FormSlots.Where(slot => slot.GroupId == group.Section.Id && slot.AtStart)) { @slot.Content }
+            @foreach (var field in group.Section.Fields.Where(value => value.Description.IsVisible))
+            { @FieldView(field) }
+            @foreach (var slot in FormSlots.Where(slot => slot.GroupId == group.Section.Id && !slot.AtStart)) { @slot.Content }
+        </div>
+        if (group.Interaction && Settings.Interaction is { } interaction)
+        {
+            @InteractionView(interaction)
+        }
+    };
+
+    private RenderFragment InteractionView(SetupInteraction interaction) => __builder =>
     {
         <section class="inference-settings-editor__interaction" aria-label="Connection instructions">
             @switch (interaction)
@@ -160,38 +493,12 @@
                     break;
             }
         </section>
-    }
+    };
 
-    @if (checklist)
-    {
-        <section class="inference-settings-editor__checklist" aria-label="Setup checklist">
-            <p class="inference-settings-editor__checklist-item">@InstalledLine(current!)</p>
-            @if (signIn is not null)
-            { <SignInControl SignIn="signIn" SignOut="signOut" Busy="Busy" Run="RunActionAsync" /> }
-            else if (Settings.Interaction is SetupExternalPrerequisite prerequisite)
-            {
-                <p>@prerequisite.Instructions</p>
-                <div><Button Disabled="@Busy" OnClick="() => RunActionAsync(prerequisite.Recheck)">Check again</Button></div>
-            }
-            else if (stepActions.FirstOrDefault(action => action.Purpose == SetupActionPurpose.CheckPrerequisites) is { } check)
-            {
-                <div><Button Variant="Button.ButtonVariant.Outline" Disabled="@(Busy || !check.IsEnabled)"
-                             OnClick="() => RunActionAsync(check)">@check.DisplayName</Button></div>
-            }
-        </section>
-    }
-
-    @if (!checklist && signIn is not null)
-    {
-        <section class="inference-settings-editor__actions" aria-label="Sign-in">
-            <SignInControl SignIn="signIn" SignOut="signOut" Busy="Busy" Run="RunActionAsync" />
-        </section>
-    }
-
-    @if (tailActions.Length > 0)
+    private RenderFragment ActionsView(SetupActionDescriptor[] actions) => __builder =>
     {
         <section class="inference-settings-editor__actions" aria-label="Provider actions">
-            @foreach (var action in tailActions)
+            @foreach (var action in actions)
             {
                 <div class="inference-settings-editor__action">
                     <Button Variant="Button.ButtonVariant.Outline" Disabled="@(Busy || !action.IsEnabled)"
@@ -203,206 +510,7 @@
                 </div>
             }
         </section>
-    }
-
-    @if (_progress is not null)
-    {
-        <p class="inference-settings-editor__progress" role="status">@_progress.Stage: @_progress.Message@(_progress.Total is > 0 ? $" ({_progress.Completed} / {_progress.Total})" : string.Empty)</p>
-    }
-    @if (_actionCancellation is not null)
-    { <div><Button Variant="Button.ButtonVariant.Ghost" OnClick="CancelAction">Cancel operation</Button></div> }
-    @if (_actionResult is { } result)
-    {
-        bool test = _resultAction?.Purpose == SetupActionPurpose.Test;
-        <div class="inference-settings-editor__result" role="status">
-            @if (result.Issues is { Count: > 0 } failed) { <p>@failed[0].Message</p> }
-            else if (test && result.State == SetupActionState.Completed && result.Elapsed is { } elapsed)
-            { <p class="inference-settings-editor__result-title">@string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Test reply received in {elapsed.TotalSeconds:0.0} s")</p> }
-            else if (result.Message is null) { <p>@Describe(result.State)</p> }
-            @if (result.Message is { } message) { <p>@message</p> }
-            @if (test && _resultAction is { } again && Settings.Actions.FirstOrDefault(action => action.Id == again.Id) is { } retry)
-            { <div><Button Variant="Button.ButtonVariant.Outline" Disabled="@(Busy || !retry.IsEnabled)" OnClick="() => RunActionAsync(retry)">Test again</Button></div> }
-        </div>
-    }
-    @if (_commitResult is { } commit)
-    { <p role="status">@(commit.Issues is { Count: > 0 } refused ? refused[0].Message : Describe(commit.State))</p> }
-
-    <div class="inference-settings-editor__navigation">
-        @if (StepNavigation && _stepIndex > 0)
-        { <Button Variant="Button.ButtonVariant.Ghost" Disabled="@Busy" OnClick="PreviousStepAsync">Back</Button> }
-        @if (StepNavigation && _stepIndex < Steps.Count - 1)
-        { <Button Disabled="@Busy" OnClick="NextStepAsync">Next</Button> }
-        @if (ShowSaveButton && _stepIndex >= Steps.Count - 1)
-        { <Button Disabled="@(!State.CanSave)" OnClick="SaveFromButtonAsync">Save settings</Button> }
-    </div>
-</section>
-</CascadingValue>
-@code {
-    /// <summary>The provider settings being edited, with their steps, fields, status and actions.</summary>
-    [Parameter, EditorRequired] public InferenceSettings Settings { get; set; } = default!;
-    /// <summary>The manager that validates and saves the settings and refreshes a running engine's status.</summary>
-    [Parameter, EditorRequired] public IInferenceSettingsManager Manager { get; set; } = default!;
-    /// <summary>The host that authorizes and runs provider actions, opens authorization pages in a browser and shows folders.</summary>
-    [Parameter, EditorRequired] public IInferenceSettingsInteractionHost Host { get; set; } = default!;
-    /// <summary>True shows a Save button on the last step; false leaves saving to the host through <see cref="SaveAsync"/>.</summary>
-    [Parameter] public bool ShowSaveButton { get; set; } = true;
-    /// <summary>False when the host already shows the provider's name and description in its own frame.</summary>
-    [Parameter] public bool ShowHeading { get; set; } = true;
-    /// <summary>False when the host treats the person's click as consent, so declared side effects need no label.</summary>
-    [Parameter] public bool ShowActionEffects { get; set; } = true;
-    /// <summary>Host content shown below the heading and above the status line.</summary>
-    [Parameter] public RenderFragment? IntroContent { get; set; }
-    /// <summary>Host content shown below the current step and above the issue list.</summary>
-    [Parameter] public RenderFragment? SupplementaryContent { get; set; }
-    /// <summary>
-    /// Host content drawn on the first step: at the end of its advanced section titled "More options", or in a
-    /// "More options" section of its own when the step has none.
-    /// </summary>
-    [Parameter] public RenderFragment? MoreOptionsContent { get; set; }
-    /// <summary>
-    /// False hides the numbered step list and shows the current step's title as its heading, while Back and Next stay.
-    /// A host that draws its own step strip from <see cref="CurrentStepIndex"/> and <see cref="StepChanged"/> sets it.
-    /// </summary>
-    [Parameter] public bool ShowStepList { get; set; } = true;
-    /// <summary>Raised after Save. A Committed result means the host closes the dialog.</summary>
-    [Parameter] public EventCallback<SetupCommitResult> CommitCompleted { get; set; }
-    /// <summary>Raised with the new step index each time the editor shows another step: Back, Next, a tab, or a refused save.</summary>
-    [Parameter] public EventCallback<int> StepChanged { get; set; }
-    /// <summary>Raised each time the editor's unsaved, pending, error or can-save state changes.</summary>
-    [Parameter] public EventCallback<SetupEditorState> StateChanged { get; set; }
-    // Set when the editor shows one step of ConnectionTabs, which chooses the step.
-    [CascadingParameter] private ConnectionTabsContext? Tabs { get; set; }
-
-    private const string MoreOptionsTitle = "More options";
-    private InferenceSettings? _shown;
-    private IInferenceSettingsStatusSource? _statusSource;
-    private readonly SetupEditorInputState _inputs = new();
-    private readonly HashSet<string> _openSections = new(StringComparer.Ordinal);
-    // Steps whose checklist has run its automatic check.
-    private readonly HashSet<string> _checkedSteps = new(StringComparer.Ordinal);
-    private SetupEditorState? _lastPublishedState;
-    private int _lastPublishedStep;
-    private bool _saving;
-    private bool _running;
-    private long _editVersion;
-    private IReadOnlyList<SetupStep> Steps => Settings.Steps;
-    private SetupStep? CurrentStep => Steps is var steps && _stepIndex < steps.Count ? steps[_stepIndex] : null;
-    private int _stepIndex;
-    private SetupProgress? _progress;
-    // The device code already copied to the clipboard when it was shown, so each code is copied once.
-    private string? _copiedCode;
-    private string? _copyStatus;
-    private string? _linkStatus;
-    private SetupActionResult? _actionResult;
-    // The action whose result the tail shows, or null for a result no action produced.
-    private SetupActionDescriptor? _resultAction;
-    private SetupCommitResult? _commitResult;
-    private CancellationTokenSource? _actionCancellation;
-    private SetupValidation _validation = SetupValidation.Valid;
-    private bool _disposed;
-    private bool Busy => _running || _saving || Settings.IsSaved;
-    private bool StepNavigation => Tabs is null;
-    private bool ShowsStepList => StepNavigation && ShowStepList && Steps.Count > 1;
-
-    /// <summary>The editor's current unsaved, pending input, error, can-save and uncertain-save state.</summary>
-    public SetupEditorState State => new(Settings.HasUnsavedChanges || _inputs.HasPendingInput || Settings.SaveOutcomeUncertain,
-        _inputs.HasPendingInput, _inputs.Issues.Any(issue => issue.Severity == SetupIssueSeverity.Error),
-        !Busy && !_inputs.HasPendingInput && Settings.CanSave
-            && !AllIssues.Any(issue => issue.Severity == SetupIssueSeverity.Error), Settings.SaveOutcomeUncertain);
-
-    /// <summary>The index in <see cref="InferenceSettings.Steps"/> of the step the editor shows.</summary>
-    public int CurrentStepIndex => _stepIndex;
-
-    private IReadOnlyList<SetupIssue> AllIssues => _validation.Issues.Concat(_inputs.Issues).Distinct().ToArray();
-    private IReadOnlyList<SetupIssue> VisibleIssues => AllIssues.Where(issue => issue.StepId is null || issue.StepId == CurrentStep?.Id).ToArray();
-
-    protected override void OnInitialized()
-    {
-        if (Tabs is not null) { Tabs.Editor = this; }
-    }
-
-    protected override async Task OnParametersSetAsync()
-    {
-        if (ReferenceEquals(_shown, Settings) && ReferenceEquals(_statusSource, Manager as IInferenceSettingsStatusSource)) { return; }
-        if (_statusSource is not null) { _statusSource.StatusChanged -= OnStatusChanged; }
-        _shown = Settings;
-        _statusSource = Manager as IInferenceSettingsStatusSource;
-        if (_statusSource is not null) { _statusSource.StatusChanged += OnStatusChanged; }
-        _stepIndex = 0;
-        _lastPublishedStep = 0;
-        _progress = null;
-        _actionResult = null;
-        _resultAction = null;
-        _commitResult = null;
-        _actionCancellation = null;
-        _validation = SetupValidation.Valid;
-        _inputs.Clear();
-        _checkedSteps.Clear();
-        _saving = false;
-        _running = false;
-        _lastPublishedState = null;
-        _editVersion++;
-        await PublishStateAsync();
-    }
-
-    // A device code is copied the first time it is shown, and a checklist step runs its check the first time it is shown.
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (_disposed) { return; }
-        if (Settings.Interaction is SetupDeviceAuthorization device && device.UserCode != _copiedCode)
-        {
-            await CopyCodeAsync(device.UserCode);
-            StateHasChanged();
-        }
-        if (CurrentStep is { } step && ShowsChecklist(step) && !Busy && _checkedSteps.Add(step.Id))
-        {
-            await RunCheckAsync(StepActions(step));
-        }
-    }
-
-    /// <summary>Shows the step at <paramref name="index"/>, as a tab does.</summary>
-    internal async Task ShowStepAsync(int index)
-    {
-        _stepIndex = Math.Clamp(index, 0, Math.Max(0, Steps.Count - 1));
-        StateHasChanged();
-        await PublishAsync();
-    }
-
-    // The provider reported a change, such as a running engine or its model list; the editor reads the new state and renders it.
-    private void OnStatusChanged(object? sender, EventArgs args)
-    {
-        if (_disposed) { return; }
-        InferenceSettings settings = Settings;
-        IInferenceSettingsStatusSource? source = _statusSource;
-        _ = InvokeAsync(async () =>
-        {
-            if (_disposed || source is null || !ReferenceEquals(settings, Settings)) { return; }
-            try { await source.RefreshStatusAsync(settings); }
-            catch (Exception) { return; }
-            if (_disposed || !ReferenceEquals(settings, Settings)) { return; }
-            // A refresh can change the fields, such as a model choice's install chips; the choices reload as after an action.
-            _editVersion++;
-            _inputs.ChoiceReloads++;
-            _inputs.Reconcile(Settings);
-            StateHasChanged();
-            await PublishAsync();
-        });
-    }
-
-    // An install status field shows as its card; every other field shows its input.
-    private RenderFragment FieldView(SetupField field) => field is SetupInstallStatusField install
-        ? @<SetupInstallStatusCard @key="(Settings, field.Description.Id)" Status="@install.Status" Label="@install.Description.DisplayName"
-                                   Disabled="@Busy" Run="RunActionAsync" Reveal="RevealAsync" />
-        : @<SetupFieldInput @key="(Settings, field.Description.Id)" Field="field" Settings="Settings" Manager="Manager"
-                            EditVersion="_editVersion" Host="Host" Issues="AllIssues" Disabled="@Busy"
-                            Edited="OnFieldEditedAsync" Chosen="OnChoiceChosenAsync" />;
-
-    // A collapsed section that stays open across redraws once it opened for an error.
-    private bool IsOpen(string key, bool hasErrors)
-    {
-        if (hasErrors) { _openSections.Add(key); }
-        return _openSections.Contains(key);
-    }
+    };
 
     private async Task OnFieldEditedAsync(SetupEditResult result)
     {
@@ -411,13 +519,6 @@
         _inputs.Reconcile(Settings);
         RefreshValidation();
         await PublishAsync();
-    }
-
-    // Choosing a model on a step that tests runs the test, so the person sees a reply without another click.
-    private async Task OnChoiceChosenAsync(SetupField field)
-    {
-        if (_disposed || Busy || field.Description.Id != "model" || CurrentStep is not { } step || !step.ActionIds.Contains("test")) { return; }
-        if (Settings.Actions.FirstOrDefault(action => action.Id == "test") is { IsEnabled: true } test) { await RunActionAsync(test); }
     }
 
     // Shown validation follows the current values; an edit or action can resolve or raise an issue.
@@ -532,6 +633,9 @@
                     issue.StepId == item.Id || item.Sections.SelectMany(section => section.Fields).SelectMany(SetupEditorInputState.Flatten)
                         .Any(field => field.Description.Id == issue.FieldId)));
                 if (step >= 0) { _stepIndex = step; }
+                // A refused save marks each issue's field and brings the first field with an error into view.
+                _focusField = AllIssues.FirstOrDefault(issue => issue.Severity == SetupIssueSeverity.Error && issue.FieldId is not null)?.FieldId;
+                _focusRequest++;
             }
             await PublishAsync();
             await CommitCompleted.InvokeAsync(result);
@@ -545,24 +649,36 @@
     private async Task RunActionAsync(SetupActionDescriptor action)
     {
         InferenceSettings settings = Settings;
+        if (_disposed || Busy || !action.IsEnabled) { return; }
+        // Busy from the click, so nothing else starts while the host asks for consent.
+        _running = true;
+        await PublishStateAsync();
+        StateHasChanged();
         bool authorized;
         try { authorized = await Host.AuthorizeAsync(action.DisplayName, action.SideEffects); }
         catch (Exception error)
         {
+            if (!ReferenceEquals(settings, Settings)) { return; }
+            _running = false;
             _resultAction = null;
             _actionResult = Failed("authorization-failed", "The host could not authorize the action", error);
             StateHasChanged();
+            await PublishStateAsync();
             return;
         }
-        if (!authorized || _disposed || !ReferenceEquals(settings, Settings)) { return; }
+        if (!ReferenceEquals(settings, Settings)) { return; }
+        if (!authorized || _disposed)
+        {
+            _running = false;
+            if (!_disposed) { StateHasChanged(); await PublishStateAsync(); }
+            return;
+        }
         using var cancellation = new CancellationTokenSource();
         _actionCancellation = cancellation;
         _progress = null;
         _actionResult = null;
         _resultAction = action;
-        _running = true;
         StateHasChanged();
-        await PublishStateAsync();
         var progress = new Progress<SetupProgress>(value =>
         {
             if (!_disposed && ReferenceEquals(settings, Settings))
@@ -579,13 +695,25 @@
         }
         if (_disposed || !ReferenceEquals(settings, Settings)) { return; }
         _actionResult = outcome;
-        // An action can change values, such as a sign-in credential or a resolved pack.
-        _editVersion++;
-        _inputs.ChoiceReloads++;
+        // An action can change values, such as a sign-in credential or a resolved pack. The model test changes none, so
+        // after it the lists already read stay.
+        if (action.Purpose != SetupActionPurpose.Test)
+        {
+            _editVersion++;
+            _inputs.ChoiceReloads++;
+        }
         _inputs.Reconcile(Settings);
         RefreshValidation();
         StateHasChanged();
         await PublishAsync();
+        // A completed action with no issues is a passing result: the host shows the result line's text as a toast.
+        if (outcome is { State: SetupActionState.Completed, Issues: not { Count: > 0 } })
+        {
+            string text = action.Purpose == SetupActionPurpose.Test && outcome.Elapsed is { } elapsed
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Test reply received in {elapsed.TotalSeconds:0.0} s")
+                : outcome.Message ?? Describe(outcome.State);
+            await Notice.InvokeAsync(new SetupNotice(action.DisplayName, text, SetupNoticeLevel.Success));
+        }
         // A completed sign-in is checked again, so the checklist shows the signed-in tool.
         if (action.Purpose is SetupActionPurpose.Authenticate or SetupActionPurpose.ContinueAuthentication
             && outcome.State == SetupActionState.Completed && ShowsChecklist(CurrentStep))
@@ -697,7 +825,6 @@
         _disposed = true;
         _inputs.Clear();
         if (_statusSource is not null) { _statusSource.StatusChanged -= OnStatusChanged; }
-        if (Tabs is not null && ReferenceEquals(Tabs.Editor, this)) { Tabs.Editor = null; }
         GC.SuppressFinalize(this);
     }
 }

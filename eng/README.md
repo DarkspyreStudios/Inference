@@ -9,16 +9,23 @@ The workspace's `deploy major` Build Tool action invokes `bash ./deploy-major.sh
 `../agent-ds/scripts/workspace-env.sh`. It runs the same producer and its qualification gates; it does not dispatch the
 Publish workflow. The action is available on macOS and Linux, where the existing Bash deployment runs.
 
-| Command | Example version change |
-|---|---|
-| `./deploy-major.sh` | `11.5.1-rc.1` → `11.6.0-rc.1` |
-| `./deploy-minor.sh` | `11.5.1-rc.1` → `11.5.2-rc.1` |
+| Command | Version in `Directory.Build.props` | Version released |
+|---|---|---|
+| `./deploy-major.sh` | `11.5.1-rc.1` | `11.6.0-rc.1` |
+| `./deploy-major.sh` | `11.6.0-rc.1`, not yet released | `11.6.0-rc.1` |
+| `./deploy-minor.sh` | `11.5.1-rc.1`, already released | `11.5.2-rc.1` |
+| `./deploy-minor.sh` | `11.5.2-rc.1`, not yet released | `11.5.2-rc.1` |
+
+A version is released once its tag `v<version>` exists or nuget.org lists any library of the family at it. A version
+goes up only when the previous one is released, so `deploy-minor.sh` publishes an unreleased number as it stands,
+including one a failed run committed. `deploy-major.sh` publishes an unreleased number as it stands only when its
+`<minor>` is 0; otherwise it adds one to `<release>`.
 
 “Major” here is this repository's breaking-contract **release** component, not the .NET component.
 The prerelease suffix is preserved. It must name the .NET prerelease the family builds on (AGENTS.md, "Releases"); when
 .NET moves to a new prerelease, change the suffix by hand in `Directory.Build.props` and the README files before
-running a script. `--dry-run` prints the next version without requiring credentials,
-changing files, compiling or committing. `--help` lists usage.
+running a script. `--dry-run` prints the version a run releases without requiring credentials, changing files,
+compiling or committing; it reads the local tags and asks nuget.org. `--help` lists usage.
 
 ## Prerequisites and side effects
 
@@ -50,9 +57,11 @@ TensorSharp's packages ship no GGML native library: the application supplies ver
 ## Release sequence
 
 1. Check tooling, checkout, credentials, remote, the tag and every target library version on nuget.org.
-2. Update the shared `Directory.Build.props` version and matching references in the five product/root
-   README files. Commit only those files, with the source HEAD's Task key in the release subject and
-   `Authored By: Brandon Mathis` in a separate body paragraph. Historical design/release versions remain unchanged.
+2. Write the version into `Directory.Build.props` and into the statements of the current source version in the five
+   product/root README files, whatever number each holds. Those statements read `package version` followed by the
+   number (also with `:`, `is` or `is synchronized at`), or `Darkspyre.Inference.Common [<version>]`; other version
+   numbers are history and stay. When a file changes, commit only those files, with the source HEAD's Task key in the
+   release subject and `Authored By: Brandon Mathis` in a separate body paragraph.
 3. Restore all three solutions and build every project in Debug and Release, including `.SandboxTests` projects.
    Enumerate each actual solution's projects and evaluate `IsTestProject` for the current configuration. Run its ordinary
    test projects through the workspace launcher; `.SandboxTests.csproj` projects are build-only in automated runs and
@@ -123,9 +132,10 @@ The first failing step stops deployment. Version commits and generated archives 
 never resets source. Publication across the library NuGets is not atomic. If the workflow fails after some
 packages are pushed, fix the cause and publish the remaining packages of the same tag; nuget.org refuses the ones
 already there, and a package can only be unlisted, never deleted.
-**Do not blindly rerun a bump script:** another invocation chooses the next version. Do not overwrite
-an existing package. A failed preflight leaves version files unchanged; a later failure can leave a
-local version commit that has not been pushed.
+Do not overwrite an existing package. A failed preflight leaves version files unchanged; a later failure can leave a
+local version commit that has not been pushed, and the next `deploy-minor.sh` run releases that number. The script
+pushes master and the tag in one atomic push and deletes its local tag when the push fails, so a tag always means a
+released version.
 
 ## Offline verification
 

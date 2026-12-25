@@ -571,6 +571,29 @@ public enum LlmAgentFailureKind
     Other
 }
 
+/// <summary>Which quota a provider limit refusal named.</summary>
+public enum LlmLimitKind
+{
+    /// <summary>Rate throttling; a bare HTTP 429 is this kind, not a period quota.</summary>
+    Rate,
+    /// <summary>A general usage quota, with no period the provider named.</summary>
+    Usage,
+    /// <summary>The provider's daily usage quota.</summary>
+    DailyUsage,
+    /// <summary>The provider's weekly usage quota.</summary>
+    WeeklyUsage,
+    /// <summary>A spending limit.</summary>
+    Spending,
+    /// <summary>Exhausted credits.</summary>
+    Credits,
+}
+
+/// <summary>A provider limit refusal's period and, when the provider named one, its reset instant.</summary>
+/// <param name="Kind">Which quota the provider named.</param>
+/// <param name="ResetsAt">The reset instant the provider reported, normalized to UTC, or null when it named none.
+/// A retry delay alone is not a quota reset.</param>
+public sealed record LlmLimitFact(LlmLimitKind Kind, DateTimeOffset? ResetsAt);
+
 /// <summary>Identifying facts about a failed managed turn, safe to log and display.</summary>
 /// <param name="Kind">Why the turn failed.</param>
 /// <param name="HttpStatus">The HTTP status the provider answered with, when the failure came from an HTTP answer.</param>
@@ -579,7 +602,17 @@ public enum LlmAgentFailureKind
 /// <gotcha>The status, code and id may all be unavailable even when a provider reported a failed response.
 /// Null facts do not establish whether a provider error answer was received.</gotcha>
 public sealed record LlmAgentFailureDiagnostic(LlmAgentFailureKind Kind, int? HttpStatus, string? ProviderCode,
-    string? RequestId);
+    string? RequestId)
+{
+    /// <summary>The provider limit refusal's period and reset, when the provider named one.</summary>
+    public LlmLimitFact? Limit { get; init; }
+
+    /// <summary>The typed inference failure code, when the failure carried one.</summary>
+    public Darkspyre.Inference.Common.InferenceFailureCode? InferenceCode { get; init; }
+
+    /// <summary>Builds the diagnostic from a thrown error, using the managed-failure classification.</summary>
+    public static LlmAgentFailureDiagnostic FromException(Exception error) => Internal.ManagedFailure.FromException(error);
+}
 
 /// <summary>A turn ended.</summary>
 /// <param name="ThreadId">The conversation the event belongs to.</param>
