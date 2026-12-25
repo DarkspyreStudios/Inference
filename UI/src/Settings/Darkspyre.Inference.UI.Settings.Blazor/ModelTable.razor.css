@@ -11,6 +11,12 @@
     gap: .375rem .75rem;
 }
 
+.inference-model-table__typed {
+    display: flex;
+    align-items: center;
+    gap: .375rem;
+}
+
 .inference-model-table__muted {
     color: var(--color-muted-foreground);
     font-size: .75rem;

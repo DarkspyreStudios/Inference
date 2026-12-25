@@ -14,6 +14,9 @@ public sealed class LlmModelListCache : IDisposable, IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly Dictionary<(string View, string Connection), Entry> _entries = [];
     private readonly List<Task> _retirements = [];
+    // The running productions of private views, such as a setup editor's. The committed view is never listed here:
+    // its reads run to completion whoever stops waiting.
+    private readonly Dictionary<Task<LlmModelListing>, Demand> _demands = [];
     private readonly LlmOperationLifetime _lifetime = new();
     private readonly LlmCleanupOutcomes _cleanupOutcomes = new();
     private bool _disposed;
@@ -168,41 +171,75 @@ public sealed class LlmModelListCache : IDisposable, IAsyncDisposable
             epoch = entry.Current;
             viewAdmission = entry.Lifetime.Enter(admission.Token);
             if (refresh || !epoch.Families.TryGetValue(family, out Task<LlmModelListing>? current)
-                || current.IsCanceled || current.IsFaulted)
+                || current.IsCanceled || current.IsFaulted || _demands.GetValueOrDefault(current) is { Abandoned: true })
             {
                 var completion = new TaskCompletionSource<LlmModelListing>(TaskCreationOptions.RunContinuationsAsynchronously);
                 listing = completion.Task;
                 // A fresh demand never replaces or joins an older production before obtaining its dispatch slot.
                 if (!refresh) epoch.Families[family] = listing;
                 var producer = new Producer(client, snapshot);
-                LlmOperationLifetime.Lease viewOperation = entry.Lifetime.Enter(CancellationToken.None);
+                Demand? demand = scope.ViewId == "committed" ? null : new Demand();
+                LlmOperationLifetime.Lease viewOperation = entry.Lifetime.Enter(demand?.Abandon.Token ?? CancellationToken.None);
                 LlmOperationLifetime.Lease operation = _lifetime.Enter(viewOperation.Token);
+                if (demand is not null) _demands.Add(listing, demand);
                 _ = Task.Run(() => ProduceAsync(key, entry, epoch, scope, family, producer, operation, viewOperation,
                     completion, refresh, viewAdmission.Token), CancellationToken.None);
             }
             else listing = current;
+            Join(listing);
         }
         using (viewAdmission)
         {
-            while (true)
+            try
             {
-                try
+                while (true)
                 {
-                    LlmModelListing published = await listing.WaitAsync(viewAdmission.Token).ConfigureAwait(false);
-                    ThrowIfCanceled(viewAdmission.Token);
-                    return published;
-                }
-                catch (OperationCanceledException) when (!refresh && !viewAdmission.Token.IsCancellationRequested)
-                {
-                    lock (_gate)
+                    try
                     {
-                        if (_disposed || epoch.Next is null) throw;
-                        while (epoch.Next is { } next) epoch = next;
-                        if (!epoch.Families.TryGetValue(family, out listing!)) throw;
+                        LlmModelListing published = await listing.WaitAsync(viewAdmission.Token).ConfigureAwait(false);
+                        ThrowIfCanceled(viewAdmission.Token);
+                        return published;
+                    }
+                    catch (OperationCanceledException) when (!refresh && !viewAdmission.Token.IsCancellationRequested)
+                    {
+                        lock (_gate)
+                        {
+                            if (_disposed || epoch.Next is null) throw;
+                            while (epoch.Next is { } next) epoch = next;
+                            if (!epoch.Families.TryGetValue(family, out Task<LlmModelListing>? replacement)) throw;
+                            listing = replacement;
+                            Join(listing);
+                        }
                     }
                 }
             }
+            finally { Leave(entry, family, listing, viewAdmission.Token); }
         }
+    }
+
+    // Counts a caller that waits for a private view's production. Called under the gate.
+    private void Join(Task<LlmModelListing> listing)
+    {
+        if (_demands.TryGetValue(listing, out Demand? demand)) demand.Waiting++;
+    }
+
+    // A private view's read that nobody waits for any more, because the last caller cancelled, is cancelled too. That
+    // ends its provider request and frees the connection's production slot.
+    private void Leave(Entry entry, ModelCatalogFamily family, Task<LlmModelListing> listing, CancellationToken caller)
+    {
+        Demand? abandoned = null;
+        lock (_gate)
+        {
+            if (_demands.TryGetValue(listing, out Demand? demand) && --demand.Waiting == 0 && !listing.IsCompleted
+                && caller.IsCancellationRequested)
+            {
+                demand.Abandoned = true;
+                if (entry.Current.Families.GetValueOrDefault(family) == listing) entry.Current.Families.Remove(family);
+                abandoned = demand;
+            }
+        }
+        // Cancellation callbacks end the provider request; they run off the caller's thread.
+        if (abandoned is not null) _ = abandoned.Abandon.CancelAsync();
     }
 
     [SuppressMessage("Design", "CA1031", Justification = "The shared completion preserves provider failures and observes abandoned faults.")]
@@ -287,6 +324,7 @@ public sealed class LlmModelListCache : IDisposable, IAsyncDisposable
             finally
             {
                 producer.Clear();
+                lock (_gate) _demands.Remove(completion.Task);
                 if (dispatched) entry.Dispatch.Release();
             }
             if (notify && key.View == "committed") Changed?.Invoke(key.Connection);
@@ -399,6 +437,16 @@ public sealed class LlmModelListCache : IDisposable, IAsyncDisposable
 
     /// <summary>Synchronously retires this cache. Use asynchronous disposal while listings are active.</summary>
     public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    // The waiting callers of one private view's production. Its source holds no timer and no linked token, so it
+    // needs no disposal.
+    [SuppressMessage("Design", "CA1001", Justification = "A source without a timer or links holds nothing to dispose.")]
+    private sealed class Demand
+    {
+        internal CancellationTokenSource Abandon { get; } = new();
+        internal int Waiting { get; set; }
+        internal bool Abandoned { get; set; }
+    }
 
     private sealed class Entry(ModelListScope scope)
     {
