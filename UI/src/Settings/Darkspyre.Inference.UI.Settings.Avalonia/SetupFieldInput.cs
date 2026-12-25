@@ -22,7 +22,6 @@ public sealed class SetupFieldInput : UserControl
     private readonly InferenceSettings settings;
     private readonly SetupEditorInputState inputs;
     private readonly Func<SetupEditResult, Task> edited;
-    private readonly Func<SetupFieldInput, Task>? chosen;
     private readonly ModelSwitches? switches;
     private readonly Action<SetupNotice>? notice;
     private readonly bool sensitiveInput;
@@ -63,8 +62,10 @@ public sealed class SetupFieldInput : UserControl
     private string? choiceIssue;
     private CancellationTokenSource? choiceCancellation;
     private long choiceGeneration;
-    private long requestedVersion = -1;
-    private long loadedVersion = -1;
+    private long seenVersion = -1;
+    private int seenReloads = -1;
+    // Set when this field applies an edit, so the change count that follows is its own.
+    private bool ownEdit;
     private bool wasUnavailable;
 
     /// <summary>Creates the input for <paramref name="field"/>.</summary>
@@ -75,12 +76,10 @@ public sealed class SetupFieldInput : UserControl
     /// <param name="inputs">The editor's typed input, kept across steps.</param>
     /// <param name="edited">Receives the result after each edit is applied to the field.</param>
     /// <param name="sensitiveInput">True masks a text field's input and keeps the typed text when the field is redrawn.</param>
-    /// <param name="chosen">Receives the input after a choice is picked from the list, or typed and committed, and applied.
-    /// Text typed into the manual box applies on each change and does not count as a choice.</param>
     /// <param name="switches">The host's switches for a models table's On column; null hides the column.</param>
     /// <param name="notice">Raises a models table's switch message to the editor.</param>
     internal SetupFieldInput(SetupField field, InferenceSettings settings, IInferenceSettingsManager manager, IAvaloniaSettingsInteractionHost host,
-        SetupEditorInputState inputs, Func<SetupEditResult, Task> edited, bool sensitiveInput = false, Func<SetupFieldInput, Task>? chosen = null,
+        SetupEditorInputState inputs, Func<SetupEditResult, Task> edited, bool sensitiveInput = false,
         ModelSwitches? switches = null, Action<SetupNotice>? notice = null)
     {
         this.field = field;
@@ -89,7 +88,6 @@ public sealed class SetupFieldInput : UserControl
         this.host = host;
         this.inputs = inputs;
         this.edited = edited;
-        this.chosen = chosen;
         this.switches = switches;
         this.notice = notice;
         this.sensitiveInput = sensitiveInput;
@@ -120,8 +118,10 @@ public sealed class SetupFieldInput : UserControl
 
     /// <summary>
     /// Redraws the field for its latest <paramref name="current"/> state. <paramref name="version"/> is the editor's count
-    /// of local edits; a choice result requested at an earlier count is dropped. <paramref name="editorIssues"/> are the
-    /// editor's issues, and <paramref name="isDisabled"/> makes the field read only.
+    /// of changes to the settings. A change reloads choices that need no consent. Choices that need consent load when the
+    /// field appears and after a setup action or status refresh; an edit to another field drops their list until the person
+    /// refreshes it. <paramref name="editorIssues"/> are the editor's issues, and <paramref name="isDisabled"/> makes the
+    /// field read only.
     /// </summary>
     public void Update(SetupField current, long version, IReadOnlyList<SetupIssue> editorIssues, bool isDisabled)
     {
@@ -147,11 +147,37 @@ public sealed class SetupFieldInput : UserControl
         this.Render();
         bool becameAvailable = this.wasUnavailable && !this.Unavailable;
         this.wasUnavailable = this.Unavailable;
-        if (current is SetupChoiceField && (this.requestedVersion != version || becameAvailable))
+        bool changed = this.seenVersion != version;
+        bool own = changed && this.ownEdit;
+        if (changed)
         {
-            this.requestedVersion = version;
+            this.seenVersion = version;
+            this.ownEdit = false;
+        }
+        if (current is not SetupChoiceField choice) return;
+        if (choice.ChoiceSideEffects == SetupSideEffect.None)
+        {
+            // These cost nothing to load and can depend on another field, so each change reloads them.
+            if (changed || becameAvailable) _ = this.LoadChoicesAsync(reset: true);
+        }
+        else if (this.seenReloads != this.inputs.ChoiceReloads && !this.disabled)
+        {
+            this.seenReloads = this.inputs.ChoiceReloads;
             _ = this.LoadChoicesAsync(reset: true);
         }
+        else if (changed && !own) this.DropChoices();
+    }
+
+    // The choices and any load of them end; an edit elsewhere can change what the provider offers.
+    private void DropChoices()
+    {
+        this.choiceGeneration++;
+        this.choiceCancellation?.Cancel();
+        this.choices = [];
+        this.continuation = null;
+        this.choiceIssue = this.Unavailable ? null : "Refresh choices to load this list.";
+        this.loading = false;
+        this.Render();
     }
 
     /// <summary>Stops the field's work, as when it leaves the editor or the editor closes. A view moved between panels keeps working.</summary>
@@ -300,7 +326,7 @@ public sealed class SetupFieldInput : UserControl
             this.fixedChoices.SelectionChanged += (_, _) =>
             {
                 if (!this.syncing && this.fixedChoices.SelectedItem is SetupChoice picked && picked.Value != this.Value && this.field is SetupChoiceField current)
-                    _ = this.ChooseAsync(current, picked.Value);
+                    _ = this.SetChoiceAsync(current, picked.Value);
             };
             layout.Children.Add(this.fixedChoices);
         }
@@ -321,14 +347,14 @@ public sealed class SetupFieldInput : UserControl
             this.openChoices.SelectionChanged += (_, _) =>
             {
                 if (!this.syncing && this.openChoices.SelectedItem is SetupChoice picked && picked.Value != this.Value && this.field is SetupChoiceField current)
-                    _ = this.ChooseAsync(current, picked.Value);
+                    _ = this.SetChoiceAsync(current, picked.Value);
             };
             // A value typed by hand is taken when the person leaves the box or presses Enter.
             void Commit()
             {
                 if (this.syncing || this.field is not SetupChoiceField { AllowsManualEntry: true } current) return;
                 string typed = this.openChoices.Text ?? string.Empty;
-                if (typed != this.Value) _ = this.ChooseAsync(current, typed);
+                if (typed != this.Value) _ = this.SetChoiceAsync(current, typed);
             }
             this.openChoices.LostFocus += (_, _) => Commit();
             this.openChoices.AddHandler(KeyDownEvent, (_, args) =>
@@ -574,7 +600,7 @@ public sealed class SetupFieldInput : UserControl
             {
                 ModelPackCard card = new(option, option.Value == shown, () =>
                 {
-                    if (!this.Unavailable && option.Value != this.Value && this.field is SetupChoiceField current) _ = this.ChooseAsync(current, option.Value);
+                    if (!this.Unavailable && option.Value != this.Value && this.field is SetupChoiceField current) _ = this.SetChoiceAsync(current, option.Value);
                 })
                 { IsEnabled = !unavailable };
                 this.packCards.Children.Add(card);
@@ -653,6 +679,7 @@ public sealed class SetupFieldInput : UserControl
         this.Input.Issues = result.Issues.Count > 0 ? result.Issues : this.Input.Pending
             ? [new("input-" + result.State.ToString().ToLowerInvariant(), "The edit was not applied. Review the current settings and try again.", this.field.Description.Id)]
             : [];
+        this.ownEdit = true;
         await this.edited(result);
     }
 
@@ -672,13 +699,6 @@ public sealed class SetupFieldInput : UserControl
     {
         this.Value = value;
         return this.ApplyAsync(current.SetValue(value));
-    }
-
-    // A choice picked from the list, or typed and committed: applied, then reported as chosen.
-    private async Task ChooseAsync(SetupChoiceField current, string value)
-    {
-        await this.SetChoiceAsync(current, value);
-        if (!this.disposed && !this.Input.Pending && this.chosen is { } report) await report(this);
     }
 
     private Task SetUriAsync(SetupUriField current, string value)
@@ -712,7 +732,7 @@ public sealed class SetupFieldInput : UserControl
         await this.ApplyAsync(current.SetValue(change));
     }
 
-    private Task LoadMoreAsync() => this.loading || this.loadedVersion != this.editVersion ? Task.CompletedTask : this.LoadChoicesAsync(reset: false);
+    private Task LoadMoreAsync() => this.loading ? Task.CompletedTask : this.LoadChoicesAsync(reset: false);
 
     private async Task LoadChoicesAsync(bool reset, bool refresh = false)
     {
@@ -722,17 +742,14 @@ public sealed class SetupFieldInput : UserControl
         {
             this.choices = [];
             this.continuation = null;
-            this.loadedVersion = -1;
         }
         this.loading = false;
         if (this.field is not SetupChoiceField choice || this.Unavailable || this.disposed) return;
-        // The values this query reads; a result that arrives after a later edit is dropped.
-        long version = this.editVersion;
         string query = this.search?.Text ?? string.Empty;
         string? after = this.continuation;
         using CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(this.lifetime.Token);
         this.choiceCancellation = cancellation;
-        bool IsCurrent() => !this.disposed && !cancellation.IsCancellationRequested && generation == this.choiceGeneration && version == this.editVersion;
+        bool IsCurrent() => !this.disposed && !cancellation.IsCancellationRequested && generation == this.choiceGeneration;
         try
         {
             // Inside the try, so the finally always clears choiceCancellation before the using disposes it.
@@ -753,7 +770,6 @@ public sealed class SetupFieldInput : UserControl
             {
                 this.choices = [.. this.choices.Concat(page.Choices).DistinctBy(item => item.Value)];
                 this.continuation = page.Continuation;
-                this.loadedVersion = version;
                 if (page.Continuation is not null && choice.Capabilities.SupportsPaging == InferenceSupport.Unsupported)
                     this.choiceIssue = "The provider returned an incomplete bounded list.";
             }

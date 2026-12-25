@@ -1,3 +1,14 @@
+.inference-settings-field {
+    min-width: 0;
+    outline: none;
+}
+
+.inference-settings-field__error {
+    margin: .25rem 0 0;
+    color: var(--color-destructive);
+    font-size: .875rem;
+}
+
 .inference-settings-editor__repeatable {
     display: grid;
     gap: var(--inference-settings-field-gap, .875rem);

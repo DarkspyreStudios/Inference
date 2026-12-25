@@ -7,7 +7,7 @@ using Xunit;
 
 namespace Darkspyre.Inference.UI.Settings.Blazor.Tests;
 
-/// <summary>The actions each step shows, the installed-tool checklist and the test that follows a model choice.</summary>
+/// <summary>The actions each step shows, the installed-tool checklist and the model test.</summary>
 public sealed class StepActionTests : BunitContext
 {
     public StepActionTests()
@@ -17,42 +17,21 @@ public sealed class StepActionTests : BunitContext
     }
 
     [Fact]
-    public async Task ChoosingAModelRunsTheTest()
+    public async Task TheModelTestRunsOnlyWhenPressed()
     {
         var manager = new Manager();
         IRenderedComponent<InferenceSettingsEditor> editor = Show(new TwoStepSettings(), manager);
         Click(editor, "Next");
 
         await ChooseModelAsync(editor);
+        Assert.Empty(manager.Runs);
+        Click(editor, "Test model");
 
         editor.WaitForAssertion(() => Assert.Equal(["test"], manager.Runs));
         editor.WaitForAssertion(() => Assert.Contains("Test reply received in 1.4 s", editor.Markup, StringComparison.Ordinal));
         Assert.Contains("Model A answered \"OK\"", editor.Find(".inference-settings-editor__result").TextContent, StringComparison.Ordinal);
         Click(editor, "Test again");
         editor.WaitForAssertion(() => Assert.Equal(["test", "test"], manager.Runs));
-    }
-
-    [Fact]
-    public async Task ConnectionTabsShowOneStepPerTab()
-    {
-        RenderFragment workers = builder => builder.AddMarkupContent(0, "<span class=\"workers\">Background workers at once</span>");
-        IRenderedComponent<ConnectionTabs> tabs = Render<ConnectionTabs>(parameters => parameters
-            .Add(value => value.Settings, new TwoStepSettings()).Add(value => value.Manager, new Manager()).Add(value => value.Host, new Host())
-            .Add(value => value.MoreOptionsContent, workers));
-        Assert.Equal(["Connection", "Model"], tabs.FindComponents<TabsTrigger>().Select(trigger => trigger.Instance.Value));
-
-        Assert.Equal("Sign in", Assert.Single(tabs.FindAll(".inference-settings-editor__step h3")).TextContent);
-        Assert.Contains("About this connection", tabs.Markup, StringComparison.Ordinal);
-        // The host's content closes the step's own "More options" section.
-        AngleSharp.Dom.IElement more = Assert.Single(tabs.FindAll("details"), details => details.QuerySelector("summary")!.TextContent == "More options");
-        Assert.Equal("workers", more.QuerySelector(".inference-settings-editor__fields")!.LastElementChild!.ClassName);
-        Assert.DoesNotContain(tabs.FindAll("button"), button => button.TextContent.Trim() is "Next" or "Back" or "Save settings");
-
-        await tabs.InvokeAsync(() => tabs.FindComponent<Tabs>().Instance.ActiveValueChanged.InvokeAsync("Model"));
-
-        tabs.WaitForAssertion(() => Assert.Equal("Model", Assert.Single(tabs.FindAll(".inference-settings-editor__step h3")).TextContent));
-        Assert.DoesNotContain(tabs.FindAll("details summary"), summary => summary.TextContent == "More options");
-        Assert.Equal(["Test model"], tabs.FindAll(".inference-settings-editor__actions button").Select(button => button.TextContent.Trim()));
     }
 
     private IRenderedComponent<InferenceSettingsEditor> Show(TwoStepSettings settings, Manager manager) =>

@@ -1,0 +1,240 @@
+@using System.Globalization
+
+@* The content of one model row's Advanced sheet: the six kept request values as number boxes, the support switches as
+   Default, Supported or Unsupported dropdowns and the reasoning levels as checkboxes with "Use the model's levels". A row
+   whose Switches are empty offers no capability controls. Every edit applies to the field as it is made. A value the field
+   refuses, or text that is no number, shows its message under the box; the table keeps that text and returns it when the
+   sheet opens again. *@
+<div class="inference-model-advanced" aria-label="@($"Advanced settings of {_displayName}")">
+    <p class="inference-model-advanced__help">Each change applies to the connection's draft; Save keeps it.</p>
+    <section>
+        <h3>Request values</h3>
+        <p class="inference-model-advanced__help">A request that sets none carries these. Leave a box empty to carry none.</p>
+        <div class="inference-model-advanced__pairs">
+            @foreach (var (value, label, whole) in Numbers)
+            {
+                <span>@label</span>
+                <div @onfocusin="() => _focused = value" @onfocusout="() => _focused = null">
+                    <Input Value="@_texts.GetValueOrDefault(value, string.Empty)" ValueChanged="@(text => CommitAsync(value, whole, label, text))"
+                           Placeholder="Not set" Invalid="@_errors.ContainsKey(value)" aria-label="@($"{_displayName} {label}")"
+                           readonly="@Off" />
+                    @if (_errors.TryGetValue(value, out string? error)) { <p class="inference-model-advanced__error">@error</p> }
+                </div>
+            }
+        </div>
+    </section>
+    @if (Row is { Switches.Count: > 0 } row)
+    {
+        <section>
+            <h3>Support</h3>
+            <p class="inference-model-advanced__help">Default follows what the provider reports. Supported or Unsupported overrides it for this model.</p>
+            <div class="inference-model-advanced__pairs">
+                @foreach (var (name, label) in Switches)
+                {
+                    SetupSupport stored = row.Switches.GetValueOrDefault(name);
+                    bool refused = Table.PendingFor(ModelId, ModelTable.SwitchKey(name)) is not null;
+                    <span>@label</span>
+                    <Select Value="@(refused ? null : stored.ToString())" Placeholder="@(refused ? stored.ToString() : null)"
+                            ValueChanged="@(picked => SetSwitchAsync(name, label, picked, refused ? null : stored.ToString()))"
+                            Disabled="@Off" aria-label="@($"{_displayName} {label} support")">
+                        <SelectTrigger />
+                        <SelectContent>
+                            @foreach (SetupSupport choice in SupportChoices)
+                            {
+                                <SelectItem Value="@choice.ToString()">@choice.ToString()</SelectItem>
+                            }
+                        </SelectContent>
+                    </Select>
+                }
+            </div>
+        </section>
+        <section>
+            <h3>Reasoning levels</h3>
+            <p class="inference-model-advanced__help">With the model's levels unticked, only the ticked levels are offered; none ticked offers no level.</p>
+            @{ bool catalog = row.ReasoningLevels is null; }
+            <Checkbox Label="Use the model's levels" Checked="@catalog" Disabled="@Off"
+                      CheckedChanged="@(value => EditLevelsAsync(value ? null : []))" />
+            <div class="inference-model-advanced__levels">
+                @foreach (var (name, label) in Levels)
+                {
+                    <Checkbox Label="@label" Checked="@Offers(row, name)" Disabled="@(Off || catalog)"
+                              CheckedChanged="@(value => ToggleLevelAsync(row, name, value))" />
+                }
+            </div>
+        </section>
+    }
+    @if (Messages() is { Length: > 0 } messages) { <p class="inference-model-advanced__error">@messages</p> }
+</div>
+
+@code {
+    // The six kept values in the order the sheet shows them; Whole marks the values stored as whole numbers.
+    private static readonly (SetupModelValue Value, string Label, bool Whole)[] Numbers =
+    [
+        (SetupModelValue.Temperature, "Temperature", false),
+        (SetupModelValue.TopP, "top_p", false),
+        (SetupModelValue.TopK, "top_k", true),
+        (SetupModelValue.PresencePenalty, "Presence penalty", false),
+        (SetupModelValue.FrequencyPenalty, "Frequency penalty", false),
+        (SetupModelValue.MaxOutputTokens, "Maximum output tokens", true),
+    ];
+
+    // The support switches' names, as the field names them, and their labels.
+    private static readonly (string Name, string Label)[] Switches =
+    [
+        ("supports-streaming", "Streaming"),
+        ("supports-streaming-usage", "Streaming usage"),
+        ("supports-usage-deltas", "Usage deltas"),
+        ("supports-reasoning-text", "Reasoning text"),
+        ("supports-model-listing", "Model listing"),
+        ("supports-account-usage", "Account usage"),
+        ("supports-json-schema", "JSON schema"),
+        ("supports-json-object", "JSON object"),
+        ("supports-temperature", "Temperature"),
+        ("supports-top-p", "top_p"),
+        ("supports-top-k", "top_k"),
+        ("supports-seed", "Seed"),
+        ("supports-presence-penalty", "Presence penalty"),
+        ("supports-frequency-penalty", "Frequency penalty"),
+        ("supports-tool-use", "Tool use"),
+        ("supports-image-generation-tool", "Image generation tool"),
+        ("supports-agent-sessions", "Agent sessions"),
+        ("supports-agent-tool-use", "Agent tool use"),
+        ("supports-agent-turn-instructions", "Agent turn instructions"),
+        ("supports-prompt-images", "Prompt images"),
+        ("supports-prompt-documents", "Prompt documents"),
+        ("supports-tool-result-images", "Tool result images"),
+        ("supports-tool-result-documents", "Tool result documents"),
+        ("supports-service-tiers", "Service tiers"),
+    ];
+
+    // Each level's name as the field stores it (kebab case) and its label.
+    private static readonly (string Name, string Label)[] Levels =
+    [
+        ("none", "None (reasoning off)"),
+        ("minimal", "Minimal"),
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("extra-high", "Extra high"),
+        ("maximum", "Maximum"),
+    ];
+
+    private static readonly SetupSupport[] SupportChoices = [SetupSupport.Default, SetupSupport.Supported, SetupSupport.Unsupported];
+
+    /// <summary>The table, which keeps every cell the field refused and reports each edit to the editor.</summary>
+    [Parameter, EditorRequired] public ModelTable Table { get; set; } = default!;
+    /// <summary>The model the panel shows.</summary>
+    [Parameter, EditorRequired] public string ModelId { get; set; } = string.Empty;
+    /// <summary>The table field whose row the panel edits.</summary>
+    [Parameter, EditorRequired] public SetupModelTableField Field { get; set; } = default!;
+    /// <summary>True makes every control unavailable.</summary>
+    [Parameter] public bool Unavailable { get; set; }
+
+    private readonly Dictionary<SetupModelValue, string> _texts = [];
+    private readonly Dictionary<SetupModelValue, string> _committed = [];
+    private readonly Dictionary<SetupModelValue, string> _errors = [];
+    private SetupModelValue? _focused;
+    private string _displayName = string.Empty;
+
+    private SetupModelRow? Row => Table.RowFor(ModelId);
+
+    // A row the table no longer shows keeps the last values on screen, unavailable.
+    private bool Off => Unavailable || Row is null;
+
+    private static bool Offers(SetupModelRow row, string level) => row.ReasoningLevels?.Contains(level, StringComparer.OrdinalIgnoreCase) == true;
+
+    // A number that holds typed or refused text keeps it.
+    protected override void OnParametersSet()
+    {
+        if (Row is not { } row) { return; }
+        _displayName = row.DisplayName;
+        foreach (var (value, _, _) in Numbers)
+        {
+            string stored = row.Values.TryGetValue(value, out double? kept) && kept is { } number
+                ? number.ToString("R", CultureInfo.InvariantCulture) : string.Empty;
+            _committed[value] = stored;
+            if (Table.PendingFor(ModelId, ModelTable.CellKey(value)) is { } held)
+            {
+                _texts[value] = held.Text;
+                _errors[value] = held.Message;
+            }
+            else
+            {
+                _errors.Remove(value);
+                if (_focused != value) { _texts[value] = stored; }
+            }
+        }
+    }
+
+    // Empty keeps no value, otherwise the field validates the range. A refusal, and text that is no number, show their message
+    // under the box and reach the editor as a refused edit.
+    private async Task CommitAsync(SetupModelValue name, bool whole, string label, string? typed)
+    {
+        _texts[name] = typed ?? string.Empty;
+        if (Off) { return; }
+        string text = _texts[name].Trim();
+        if (!_errors.ContainsKey(name) && text == _committed.GetValueOrDefault(name, string.Empty)) { return; }
+        double? value = null;
+        SetupEditResult? result = null;
+        if (text.Length > 0)
+        {
+            if (TryParse(text, whole, out double parsed)) { value = parsed; }
+            else
+            {
+                result = new(SetupEditState.Invalid,
+                    [new SetupIssue("input-invalid", whole ? "Enter a whole number." : "Enter a number.", Field.Description.Id)]);
+            }
+        }
+        result ??= Field.SetValue(ModelId, name, value);
+        if (result.State == SetupEditState.Applied)
+        {
+            _errors.Remove(name);
+            _committed[name] = text;
+        }
+        else { _errors[name] = result.Issues.Count > 0 ? result.Issues[0].Message : "The edit was not applied."; }
+        await Table.EditCellAsync(ModelId, ModelTable.CellKey(name), text, $"{_displayName} {label}", result);
+    }
+
+    private async Task SetSwitchAsync(string name, string label, string? picked, string? shown)
+    {
+        if (Off || picked == shown || !Enum.TryParse(picked, out SetupSupport support)) { return; }
+        await Table.EditCellAsync(ModelId, ModelTable.SwitchKey(name), string.Empty, $"{_displayName} {label} support",
+            Field.SetSwitch(ModelId, name, support));
+    }
+
+    private async Task EditLevelsAsync(IReadOnlyList<string>? levels)
+    {
+        if (Off) { return; }
+        await Table.EditCellAsync(ModelId, ModelTable.LevelsKey, string.Empty, $"{_displayName} reasoning levels",
+            Field.SetReasoningLevels(ModelId, levels));
+    }
+
+    private Task ToggleLevelAsync(SetupModelRow row, string name, bool on) => EditLevelsAsync(
+        [.. Levels.Where(level => level.Name == name ? on : Offers(row, level.Name)).Select(level => level.Name)]);
+
+    // The refused support switches and level set, one per line.
+    private string Messages()
+    {
+        List<string> messages = [];
+        foreach (var (name, label) in Switches)
+        {
+            if (Table.PendingFor(ModelId, ModelTable.SwitchKey(name)) is { } refused) { messages.Add($"{label}: {refused.Message}"); }
+        }
+        if (Table.PendingFor(ModelId, ModelTable.LevelsKey) is { } levels) { messages.Add($"Reasoning levels: {levels.Message}"); }
+        return string.Join("\n", messages);
+    }
+
+    // A whole value must be written without a fraction; a decimal one accepts a sign and a point, never an exponent or a
+    // group separator.
+    private static bool TryParse(string text, bool whole, out double value)
+    {
+        if (whole)
+        {
+            bool parsed = long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long integer);
+            value = integer;
+            return parsed;
+        }
+        return double.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value)
+            && double.IsFinite(value);
+    }
+}

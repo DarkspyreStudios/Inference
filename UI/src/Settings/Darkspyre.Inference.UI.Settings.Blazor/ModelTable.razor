@@ -1,0 +1,327 @@
+@using System.Globalization
+@implements IDisposable
+
+@* A connection's models as one table: a Default checkbox, an On switch, the context-limit and thinking-cap dropdowns and an
+   Advanced button of every row, with Turn all on and off, Refresh list and a filter. Advanced opens ModelAdvancedPanel in a
+   sheet. The table owns every cell the field refused, keyed by model and cell, so it survives the sheet closing; every such
+   cell is pending input on the table's own field, which blocks Save, and marks its row's Advanced button. A model that leaves
+   the field while it holds such a cell stays as an unlisted row until no cell is held. The table reads no model list on its
+   own: the editor loads it, and Refresh list asks for a fresh one. *@
+<div class="inference-model-table" role="group" aria-label="@Field.Description.DisplayName">
+    <div class="inference-model-table__heading">
+        <Button Variant="Button.ButtonVariant.Outline" Disabled="@(!CanSwitch)" OnClick="() => SetShownAsync(true)">Turn all on</Button>
+        <Button Variant="Button.ButtonVariant.Outline" Disabled="@(!CanSwitch)" OnClick="() => SetShownAsync(false)">Turn all off</Button>
+        <Button Variant="Button.ButtonVariant.Ghost" Disabled="@Unavailable" OnClick="RefreshAsync">Refresh list</Button>
+        @if (StatusText is { } status) { <span class="inference-model-table__muted" role="status">@status</span> }
+        @if (_reading is { ConnectionOn: false })
+        { <span class="inference-model-table__muted">This connection is off. Turn it on in the Connections list to change its models.</span> }
+    </div>
+    <Input Value="@_filter" ValueChanged="@(value => _filter = value ?? string.Empty)" Placeholder="Filter models"
+           aria-label="Filter models" Disabled="@Unavailable" />
+    <div class="inference-model-table__scroll">
+        <table>
+            <thead>
+                <tr>
+                    <th>Default</th>
+                    <th class="inference-model-table__model">Model</th>
+                    @if (Switches is not null) { <th>On</th> }
+                    @if (Field.ShowsContextLimit) { <th>Context limit</th> }
+                    @if (Field.ShowsThinkingCap) { <th>Thinking cap</th> }
+                    <th>Advanced</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var model in Rows)
+                {
+                    bool held = Held(model.ModelId);
+                    <tr @key="model.ModelId" hidden="@(!Matches(model))" data-model="@model.ModelId" class="@(SwitchedOff(model.ModelId) ? "inference-model-table__off" : null)">
+                        <td>
+                            <Checkbox Checked="@model.IsDefault" CheckedChanged="@(value => DefaultChangedAsync(model.ModelId, value))"
+                                      Disabled="@Unavailable" AriaLabel="@(model.DisplayName + " default")" />
+                        </td>
+                        <td class="inference-model-table__model">
+                            <span>@model.DisplayName</span>
+                            @if (!model.Listed) { <span class="inference-model-table__muted">Not listed by the endpoint</span> }
+                        </td>
+                        @if (Switches is not null)
+                        {
+                            <td>
+                                <Switch Checked="@SwitchOn(model.ModelId)" CheckedChanged="@(value => ToggleAsync(model.ModelId, value))"
+                                        Disabled="@(!CanSwitch || Reading(model.ModelId) is null)" AriaLabel="@model.DisplayName" />
+                            </td>
+                        }
+                        @if (Field.ShowsContextLimit) { <td>@LimitSelect(model, model.ContextLimit, SetupModelValue.ContextLength, "Context limit")</td> }
+                        @if (Field.ShowsThinkingCap) { <td>@LimitSelect(model, model.ThinkingCap, SetupModelValue.ThinkingCap, "Thinking cap")</td> }
+                        <td>
+                            <Button Variant="Button.ButtonVariant.Ghost" Class="@(held ? "inference-model-table__unapplied" : null)"
+                                    title="@(held ? "This model has a value the field refused. Correct it to clear it." : null)"
+                                    aria-label="@(model.DisplayName + (held ? " advanced settings, has unapplied input" : " advanced settings"))"
+                                    OnClick="() => _advanced = model.ModelId">Advanced…</Button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    <Sheet Open="@(_advanced is not null)" OpenChanged="AdvancedOpenChangedAsync">
+        <SheetContent Class="inference-model-sheet">
+            @if (_advanced is { } id)
+            {
+                <h2 class="inference-model-sheet__title">Advanced: @(RowFor(id)?.DisplayName ?? id)</h2>
+                <ModelAdvancedPanel @key="id" Table="this" ModelId="@id" Field="Field" Unavailable="Unavailable" />
+            }
+        </SheetContent>
+    </Sheet>
+</div>
+
+@code {
+    private const string DefaultOption = "default";
+    // The Default choice is one cell for the whole table: the entry is keyed by the model whose default was refused.
+    private const string DefaultKey = "default";
+    /// <summary>The key of the reasoning levels' cell in the pending map.</summary>
+    internal const string LevelsKey = "levels";
+
+    /// <summary>The models field the table shows and edits.</summary>
+    [Parameter, EditorRequired] public SetupModelTableField Field { get; set; } = default!;
+    /// <summary>The provider settings the field belongs to.</summary>
+    [Parameter, EditorRequired] public InferenceSettings Settings { get; set; } = default!;
+    /// <summary>The manager that loads the model list.</summary>
+    [Parameter, EditorRequired] public IInferenceSettingsManager Manager { get; set; } = default!;
+    /// <summary>The host's switches for the On column; null hides the column.</summary>
+    [Parameter] public ModelSwitches? Switches { get; set; }
+    /// <summary>Raised with a switch message for the host to show as a toast.</summary>
+    [Parameter] public EventCallback<SetupNotice> Notice { get; set; }
+    /// <summary>Raised with the result after each edit is applied to the field.</summary>
+    [Parameter] public EventCallback<SetupEditResult> Edited { get; set; }
+    /// <summary>True makes every control unavailable, as while the editor saves or runs an action.</summary>
+    [Parameter] public bool Unavailable { get; set; }
+    [CascadingParameter] private SetupEditorInputState? EditorInputs { get; set; }
+
+    private readonly SetupEditorInputState _standaloneInputs = new();
+    private readonly Dictionary<(string ModelId, string Cell), PendingCell> _pending = [];
+    private readonly Dictionary<string, SetupModelRow> _retained = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource? _switchCancellation;
+    private IReadOnlyList<SetupModelRow> _seenRows = [];
+    private SetupModelListingState _listed = SetupModelListingState.NotLoaded;
+    private ModelSwitchReading? _reading;
+    // The switch the person just moved, shown in its new position until the host has answered.
+    private (string ModelId, bool On)? _moving;
+    private string _filter = string.Empty;
+    private string? _advanced;
+    private bool _refreshing;
+    private bool _disposed;
+
+    /// <summary>What a cell holds that the field did not accept, with the field's message and the issue the editor shows.</summary>
+    internal sealed record PendingCell(string Text, string Message, SetupIssue Issue);
+
+    /// <summary>The key of a number or limit cell in the pending map.</summary>
+    internal static string CellKey(SetupModelValue value) => value.ToString();
+
+    /// <summary>The key of a support switch's cell in the pending map.</summary>
+    internal static string SwitchKey(string switchName) => "switch:" + switchName;
+
+    // The rows shown: the field's, and each retained model that holds a refused cell, in the field's order by name.
+    private IReadOnlyList<SetupModelRow> Rows => _retained.Count == 0 ? Field.Rows
+        : [.. Field.Rows.Concat(_retained.Values.Where(kept => Field.Rows.All(row => row.ModelId != kept.ModelId)))
+            .OrderBy(row => row.DisplayName, StringComparer.Ordinal)];
+
+    /// <summary>The shown row of <paramref name="modelId"/>, or null when the table shows none.</summary>
+    internal SetupModelRow? RowFor(string modelId) => Rows.FirstOrDefault(row => row.ModelId == modelId);
+
+    /// <summary>What the field last refused in <paramref name="cell"/> of <paramref name="modelId"/>, or null.</summary>
+    internal PendingCell? PendingFor(string modelId, string cell) => _pending.GetValueOrDefault((modelId, cell));
+
+    private bool Held(string modelId) => _pending.Keys.Any(key => key.ModelId == modelId);
+
+    private string Name(string modelId) => RowFor(modelId)?.DisplayName ?? modelId;
+
+    private bool CanSwitch => !Unavailable && _reading?.ConnectionOn == true;
+
+    private ModelSwitchState? Reading(string modelId) => _reading?.Models.GetValueOrDefault(modelId);
+
+    private bool SwitchOn(string modelId) => _moving is { } moving && moving.ModelId == modelId ? moving.On : Reading(modelId)?.On == true;
+
+    private bool SwitchedOff(string modelId) => Switches is not null && Reading(modelId) is { On: true, Effective: false };
+
+    private bool Matches(SetupModelRow model) => _filter.Length == 0
+        || model.DisplayName.Contains(_filter, StringComparison.OrdinalIgnoreCase)
+        || model.ModelId.Contains(_filter, StringComparison.OrdinalIgnoreCase);
+
+    private string? StatusText => Field.Listing.State switch
+    {
+        SetupModelListingState.Loading => "Loading models",
+        SetupModelListingState.Failed => Field.Listing.Message,
+        _ => null,
+    };
+
+    protected override void OnParametersSet()
+    {
+        SyncRetained();
+        bool loadFinished = Field.Listing.State is SetupModelListingState.Loaded or SetupModelListingState.Failed
+            && _listed is not (SetupModelListingState.Loaded or SetupModelListingState.Failed);
+        _listed = Field.Listing.State;
+        if (loadFinished && !_refreshing) { _ = ReadSwitchesAsync(); }
+    }
+
+    // A model that leaves the field while it holds a refused cell stays as a row from its last values, so the cell is never
+    // hidden and its sheet can reopen. It goes once no cell is held (or the field lists it again) and its sheet is closed.
+    private void SyncRetained()
+    {
+        HashSet<string> present = [.. Field.Rows.Select(row => row.ModelId)];
+        foreach (string id in _pending.Keys.Select(key => key.ModelId).Distinct().Where(id => !present.Contains(id) && !_retained.ContainsKey(id)).ToArray())
+        {
+            SetupModelRow last = _seenRows.FirstOrDefault(row => row.ModelId == id)
+                ?? new SetupModelRow(id, id, false, false, new SetupLimitChoice(null, "Default", []), new SetupLimitChoice(null, "No cap", []),
+                    new Dictionary<SetupModelValue, double?>(), new Dictionary<string, SetupSupport>(), null);
+            _retained[id] = last with { Listed = false, IsDefault = false };
+        }
+        foreach (string id in _retained.Keys.ToArray())
+        {
+            if (present.Contains(id) || !Held(id) && _advanced != id) { _retained.Remove(id); }
+        }
+        _seenRows = Field.Rows;
+    }
+
+    // The dropdown's first entry is the choice's default label; choosing it stores no value. While a choice is refused the
+    // dropdown shows the stored value as its placeholder, with nothing selected, so choosing it again clears the refusal.
+    private RenderFragment LimitSelect(SetupModelRow model, SetupLimitChoice choice, SetupModelValue cell, string name) => __builder =>
+    {
+        SetupLimitOption? stored = choice.Options.FirstOrDefault(option => option.Value == choice.Value);
+        string storedKey = stored is null ? DefaultOption : stored.Value.ToString(CultureInfo.InvariantCulture);
+        bool refused = PendingFor(model.ModelId, CellKey(cell)) is not null;
+        <Select Value="@(refused ? null : storedKey)" Placeholder="@(refused ? stored?.Label ?? choice.DefaultLabel : null)"
+                ValueChanged="@(value => SetLimitAsync(model.ModelId, cell, value, refused ? null : storedKey))"
+                Disabled="@Unavailable" aria-label="@name">
+            <SelectTrigger Class="inference-model-table__limit" />
+            <SelectContent>
+                <SelectItem Value="@DefaultOption">@choice.DefaultLabel</SelectItem>
+                @foreach (var option in choice.Options)
+                {
+                    <SelectItem Value="@option.Value.ToString(CultureInfo.InvariantCulture)">@option.Label</SelectItem>
+                }
+            </SelectContent>
+        </Select>
+    };
+
+    private async Task SetLimitAsync(string modelId, SetupModelValue cell, string? picked, string? shown)
+    {
+        if (Unavailable || _disposed || string.IsNullOrEmpty(picked) || picked == shown) { return; }
+        long? value = picked == DefaultOption ? null : long.Parse(picked, CultureInfo.InvariantCulture);
+        string subject = Name(modelId) + (cell == SetupModelValue.ContextLength ? " context limit" : " thinking cap");
+        await EditCellAsync(modelId, CellKey(cell), string.Empty, subject, Field.SetValue(modelId, cell, value));
+    }
+
+    private async Task DefaultChangedAsync(string modelId, bool value)
+    {
+        if (Unavailable || _disposed) { return; }
+        // A click on the checked row's box is ignored, so one default remains. With a Default choice refused, a click on the
+        // stored default accepts it again, which clears the refusal.
+        if (!value && !(_pending.Keys.Any(key => key.Cell == DefaultKey) && RowFor(modelId) is { IsDefault: true })) { return; }
+        await EditCellAsync(modelId, DefaultKey, string.Empty, Name(modelId) + " default", Field.SetDefault(modelId));
+    }
+
+    /// <summary>
+    /// Reports an edit of one cell. An applied result removes only that cell's entry; a refused one keeps the attempted
+    /// <paramref name="text"/> (a number cell's text; empty for a choice) with the result's message. An accepted Default
+    /// removes every refused Default, since they are one choice.
+    /// </summary>
+    internal async Task EditCellAsync(string modelId, string cell, string text, string subject, SetupEditResult result)
+    {
+        if (_disposed) { return; }
+        if (result.State == SetupEditState.Applied)
+        {
+            if (cell == DefaultKey)
+            {
+                foreach (var key in _pending.Keys.Where(key => key.Cell == DefaultKey).ToArray()) { _pending.Remove(key); }
+            }
+            else { _pending.Remove((modelId, cell)); }
+        }
+        else
+        {
+            string message = result.Issues.Count > 0 ? result.Issues[0].Message : "The edit was not applied.";
+            _pending[(modelId, cell)] = new(text, message, new SetupIssue("input-invalid", subject + ": " + message, Field.Description.Id));
+        }
+        // The table's one entry in the editor's input state holds every pending cell: Save is blocked while any is held.
+        SetupEditorInputState.Input input = (EditorInputs ?? _standaloneInputs).Get(Field.Description.Id);
+        input.Pending = _pending.Count > 0;
+        input.Issues = [.. _pending.Values.Select(held => held.Issue)];
+        StateHasChanged();
+        await Edited.InvokeAsync(result);
+    }
+
+    private async Task AdvancedOpenChangedAsync(bool open)
+    {
+        if (open || _advanced is not { } modelId) { return; }
+        _advanced = null;
+        // A retained row stays while its sheet is open; once the sheet is closed with nothing held, the table redraws without it.
+        if (_retained.ContainsKey(modelId) && !Held(modelId)) { await Edited.InvokeAsync(SetupEditResult.Applied); }
+    }
+
+    private async Task ReadSwitchesAsync()
+    {
+        if (_disposed || Switches is not { } switches) { return; }
+        _switchCancellation?.Cancel();
+        CancellationTokenSource cancellation = new();
+        _switchCancellation = cancellation;
+        try
+        {
+            ModelSwitchReading? reading = await switches.Read([.. Rows.Select(row => row.ModelId)], cancellation.Token);
+            if (_disposed || !ReferenceEquals(_switchCancellation, cancellation)) { return; }
+            _reading = reading;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { /* A failed switch read keeps the last known states; the next load or Set reads again. */ }
+        finally
+        {
+            if (ReferenceEquals(_switchCancellation, cancellation)) { _switchCancellation = null; }
+        }
+    }
+
+    private async Task ToggleAsync(string modelId, bool on)
+    {
+        if (on == (Reading(modelId)?.On == true)) { return; }
+        _moving = (modelId, on);
+        try { await SetAsync([modelId], on); }
+        finally { _moving = null; }
+    }
+
+    private async Task SetAsync(List<string> modelIds, bool on)
+    {
+        if (!CanSwitch || _disposed || Switches is not { } switches || modelIds.Count == 0) { return; }
+        string? message = await switches.Set(modelIds, on, _lifetime.Token);
+        if (_disposed) { return; }
+        if (message is not null) { await Notice.InvokeAsync(new SetupNotice("Model switches", message, SetupNoticeLevel.Warning)); }
+        await ReadSwitchesAsync();
+    }
+
+    private Task SetShownAsync(bool on) => SetAsync([.. Rows.Where(Matches).Select(row => row.ModelId)], on);
+
+    private async Task RefreshAsync()
+    {
+        if (Unavailable || _disposed) { return; }
+        _refreshing = true;
+        try
+        {
+            Task<SetupEditResult> loading = Manager.LoadModelsAsync(Settings, refresh: true, _lifetime.Token);
+            await Edited.InvokeAsync(SetupEditResult.Applied);
+            SetupEditResult result = await loading;
+            if (!_disposed) { await Edited.InvokeAsync(result); }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { /* The listing keeps its state; the status line shows what the load reported. */ }
+        finally { _refreshing = false; }
+        if (!_disposed) { await ReadSwitchesAsync(); }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) { return; }
+        _disposed = true;
+        _lifetime.Cancel();
+        _switchCancellation?.Cancel();
+        _lifetime.Dispose();
+        GC.SuppressFinalize(this);
+    }
+}
