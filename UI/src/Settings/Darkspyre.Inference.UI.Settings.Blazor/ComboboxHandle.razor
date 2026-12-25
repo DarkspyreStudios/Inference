@@ -1,0 +1,13 @@
+@* Hands the editor the context of the combobox it sits in. The context's SetOpen closes the list as the box's own keys
+   do, which also clears the typed search; setting the box's Open parameter keeps the search. *@
+@code {
+    [CascadingParameter] private Combobox.ComboboxContext? Box { get; set; }
+
+    /// <summary>Receives the combobox's context each time it renders.</summary>
+    [Parameter, EditorRequired] public Action<Combobox.ComboboxContext> Rendered { get; set; } = default!;
+
+    protected override void OnParametersSet()
+    {
+        if (Box is not null) { Rendered(Box); }
+    }
+}

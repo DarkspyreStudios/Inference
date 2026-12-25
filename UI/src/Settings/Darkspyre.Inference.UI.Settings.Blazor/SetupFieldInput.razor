@@ -115,6 +115,7 @@
                         <div @oninput="args => _typed = args.Value?.ToString()" @onfocusout="TakeTypedAsync" @onkeydown="ChoiceKeyAsync">
                         <Combobox Value="@ShownChoice(choice)" ValueChanged="@(value => PickChoiceAsync(choice, value))"
                                   @bind-Open="_choiceOpen" Creatable="@choice.AllowsManualEntry" Disabled="@Unavailable">
+                            <ComboboxHandle Rendered="box => _choiceBox = box" />
                             <ComboboxInput Placeholder="Choose or search" aria-label="@choice.Description.DisplayName" />
                             @* A press on the list leaves the focus in the box, so a pick does not count as leaving it. *@
                             <div class="inference-settings-editor__choice-list" @onmousedown:preventDefault>
@@ -189,8 +190,9 @@
     [Parameter] public int FocusRequest { get; set; }
     private ElementReference _root;
     private int _focused;
-    // Text typed into a choice box and not yet taken.
+    // Text typed into a choice box and not yet taken, and the box's context.
     private string? _typed;
+    private Combobox.ComboboxContext? _choiceBox;
     [CascadingParameter] private SetupEditorInputState? EditorInputs { get; set; }
 
     private readonly SetupEditorInputState _standaloneInputs = new();
@@ -353,7 +355,11 @@
     {
         if (Field is not SetupChoiceField { AllowsManualEntry: true } choice || Unavailable || _typed is not { Length: > 0 } typed) { return; }
         _typed = null;
-        if (typed != _value) { await SetChoiceAsync(choice, typed); }
+        // The value applies first, so nothing waits between it and the click that moved the focus.
+        Task taken = typed != _value ? SetChoiceAsync(choice, typed) : Task.CompletedTask;
+        // Closing through the box clears its search, which would otherwise take more typing and filter the list.
+        if (_choiceBox is { } box) { await box.SetOpen.InvokeAsync(false); }
+        await taken;
     }
 
     private async Task ChoiceKeyAsync(KeyboardEventArgs args)
@@ -361,11 +367,7 @@
         // Escape clears the box, so its text is not taken later.
         if (args.Key == "Escape") { _typed = null; }
         // Enter on a highlighted entry picks it first, which leaves no typed text.
-        else if (args.Key == "Enter" && _typed is { Length: > 0 })
-        {
-            _choiceOpen = false;
-            await TakeTypedAsync();
-        }
+        else if (args.Key == "Enter") { await TakeTypedAsync(); }
     }
 
     private Task SetUriAsync(SetupUriField field, string? value)

@@ -74,9 +74,9 @@ while it is shown. After each refresh it renders the new status and reloads its 
 install chips follow the change.
 
 A choice field whose `ChoiceSideEffects` is not `None` asks the host for consent before each load. Such a
-list loads when the field appears, after a setup action other than the model test or a status refresh,
+list loads when the field appears, after a status refresh, after a setup action other than the model test,
 and on Refresh choices or Search. A value typed into a choice box that takes manual entry is taken when
-the person leaves the box or presses Enter. An edit in the field keeps its list. An edit to another field drops the list without loading it,
+the person leaves the box or presses Enter, and the box's list closes. An edit in the field keeps its list. An edit to another field drops the list without loading it,
 and the status line says to refresh. A field that becomes available after it appears, such as the Tensor
 Revision and Variant lists, waits for Refresh choices.
 A list that needs no consent reloads on every change.
