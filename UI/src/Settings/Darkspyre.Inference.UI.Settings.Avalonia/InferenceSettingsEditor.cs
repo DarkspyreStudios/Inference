@@ -868,9 +868,13 @@ public sealed class InferenceSettingsEditor : UserControl
             this.running = false;
         }
         if (this.closed) return;
-        // An action can change values, such as a sign-in credential or a resolved pack.
-        this.editVersion++;
-        this.inputs.ChoiceReloads++;
+        // An action can change values, such as a sign-in credential or a resolved pack. The model test changes none, so
+        // after it the lists already read stay.
+        if (action.Purpose != SetupActionPurpose.Test)
+        {
+            this.editVersion++;
+            this.inputs.ChoiceReloads++;
+        }
         this.inputs.Reconcile(this.settings);
         if (this.validation.Issues.Count > 0) this.validation = this.settings.Validate();
         this.Changed();
@@ -1025,4 +1029,3 @@ public sealed class InferenceSettingsEditor : UserControl
 /// <param name="AtStart">True places the control before the group's fields, false after them.</param>
 /// <param name="Content">The host's control.</param>
 public sealed record SetupFormSlot(string GroupId, bool AtStart, Control Content);
-

@@ -74,8 +74,9 @@ while it is shown. After each refresh it renders the new status and reloads its 
 install chips follow the change.
 
 A choice field whose `ChoiceSideEffects` is not `None` asks the host for consent before each load. Such a
-list loads when the field appears, after a setup action or status refresh, and on Refresh choices or
-Search. An edit in the field keeps its list. An edit to another field drops the list without loading it,
+list loads when the field appears, after a setup action other than the model test or a status refresh,
+and on Refresh choices or Search. A value typed into a choice box that takes manual entry is taken when
+the person leaves the box or presses Enter. An edit in the field keeps its list. An edit to another field drops the list without loading it,
 and the status line says to refresh. A field that becomes available after it appears, such as the Tensor
 Revision and Variant lists, waits for Refresh choices.
 A list that needs no consent reloads on every change.
@@ -126,7 +127,8 @@ action, not the last authentication check. A step with no sign-in action offers 
 recheck instead. The tail leaves out the actions the shared control or checklist draws. The editor runs the check once
 when such a step is first shown, and again after a sign-in completes.
 
-The model test runs only when its button is pressed; choosing or typing a model runs nothing. A test result
+The model test runs only when its button is pressed; choosing or typing a model runs nothing. A test reloads no
+list that needs consent. A test result
 shows "Test reply received in 1.4 s", the result's `Message`, and a **Test again** button.
 
 ## Editing an existing connection
