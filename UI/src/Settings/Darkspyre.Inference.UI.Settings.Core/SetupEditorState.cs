@@ -12,11 +12,23 @@ public sealed record SetupEditorState(bool HasUnsavedChanges, bool HasPendingInp
     bool CanSave, bool CommitOutcomeUncertain);
 
 // Ephemeral editor-owned input, not another provider draft. Retained across wizard steps, never persisted.
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001", Justification = "A source without a timer or links holds nothing to dispose.")]
 internal sealed class SetupEditorInputState
 {
     private readonly Dictionary<string, Input> _inputs = new(StringComparer.Ordinal);
     /// <summary>Counts setup actions and status refreshes; choices that need consent reload when it changes.</summary>
     public int ChoiceReloads { get; set; }
+
+    // The edit form's model-list loads in flight share one source, so one Cancel ends all of them.
+    private CancellationTokenSource _modelLists = new();
+    public CancellationToken ModelListToken => _modelLists.Token;
+    public void CancelModelLists()
+    {
+        CancellationTokenSource ending = _modelLists;
+        _modelLists = new();
+        ending.Cancel();
+    }
+
     internal sealed class Input
     {
         public string Text { get; set; } = string.Empty;

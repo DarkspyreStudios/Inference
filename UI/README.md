@@ -80,6 +80,8 @@ the person leaves the box or presses Enter, and the box's list closes. An edit i
 and the status line says to refresh. A field that becomes available after it appears, such as the Tensor
 Revision and Variant lists, waits for Refresh choices.
 A list that needs no consent reloads on every change.
+While the model field's list loads it offers **Cancel loading**, which ends the load and reads "Loading cancelled.";
+the value can still be typed.
 The status line shows each applicable `SetupStatus` observation as a chip and is absent when none
 applies: "Signed in", "Not signed in" or "Sign-in not checked", and the same for Configured,
 Installed, Verified, Loaded and Ready. A stale observation reads as not checked; stored sign-in
@@ -146,6 +148,13 @@ an On toggle, Context limit and Thinking cap dropdowns and an Advanced… button
 list and a filter. Rows are keyed by model id; a row's controls are created once and updated in place, and the row order
 rebuilds only when the set of ids changes. The editor reads the model list once when the form opens, and the table asks
 for a fresh one only on Refresh list. The dropdowns apply through `SetupModelTableField.SetValue`.
+
+A **Model ID** box with **Use model**, or Enter, makes a typed ID the connection's default model through
+`SetupModelTableField.SetDefault`, so a model the endpoint does not list can be chosen. The model shows as a row marked
+as not listed. Text in the box that is not used yet is pending input and blocks Save. While a model list loads the
+table offers **Cancel loading**, which ends both the load made when the form opens and a Refresh list; the table keeps
+the list it last loaded. Cancelling a load cancels the manager's call, and the Connect LLM manager ends its provider
+request.
 
 Advanced… shows a plain `ModelAdvancedPanel` in a sheet titled "Advanced: <model>". In Avalonia the panel goes through
 `IAvaloniaSettingsInteractionHost.ShowSheetAsync(source, title, content, token)`: the host owns the layered surface (a

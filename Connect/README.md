@@ -1111,7 +1111,7 @@ The package also includes `Darkspyre.Inference.Connect.TTS` for external
 PocketTTS HTTP synthesis and `Darkspyre.Inference.Connect.Audio` for external TangoFlux generation.
 They are included in the Connect product project, not separate NuGets. See
 [PocketTTS integration](#pockettts-speech) and
-[TangoFlux integration](#tangoflux-audio). The coordinated source package version is **11.22.0**.
+[TangoFlux integration](#tangoflux-audio). The coordinated source package version is **11.23.1**.
 
 The packages target .NET 11. Credentials
 for direct API transports remain owned by the host through `ILlmConnectionSource`; the connector
@@ -2017,8 +2017,11 @@ acquire a reservation or seed saved switches. Manager disposal retires its draft
 
 A scope replacement or explicit invalidation fences old publication. A fresh read queues behind actual
 production rather than canceling or superseding it. Caller cancellation before fresh dispatch removes only that
-demand's queue position; after dispatch it stops only the caller's wait. The owner retains the production slot
-through actual completion. Retirement cancels and drains producers. An already-cancelled request starts no read.
+demand's queue position. After dispatch it stops only the caller's wait in the committed view, where the owner
+retains the production slot through actual completion. In a private view, such as a settings object's, the owner
+counts the callers that wait for a production: when the last one cancels, it cancels the production, which ends the
+provider request and frees the slot. A cancelled `LoadModelsAsync` leaves the list as it was last loaded.
+Retirement cancels and drains producers. An already-cancelled request starts no read.
 An xAI epoch shares one generic REST listing and lazily reads only requested chat, image, video or
 embedding family listings. Replacement fences each subsequent route and publication. Exact model
 IDs take precedence; ambiguous aliases do not enrich facts or choose a profile. Missing fields remain
@@ -4370,7 +4373,7 @@ uncertain outcome requires readback first. The
 [generic editor example](../Common/examples/Darkspyre.Inference.Setup.Examples/README.md) compiles the
 same renderer against both Connect and Tensor. No UI framework is shipped in these packages.
 
-These contracts use the synchronized source package version 11.22.0. The old LLM setup-input/action description
+These contracts use the synchronized source package version 11.23.1. The old LLM setup-input/action description
 types were replaced by Common setup contracts in the 11.3.0-rc.1 breaking-contract release.
 Settings objects carry provider-owned unsaved-change state, the current authentication interaction and
 explicit choice capabilities for the shared Settings editor.

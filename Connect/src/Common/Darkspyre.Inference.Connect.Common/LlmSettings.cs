@@ -993,6 +993,10 @@ public sealed partial class LlmSettings : InferenceSettings<LlmSetupChanges>
     /// <summary>Reports that a model-list read failed, with its message.</summary>
     internal void ModelListFailed(string message) => ModelListing = new(SetupModelListingState.Failed, message);
 
+    /// <summary>A cancelled list load leaves the list as it was last loaded.</summary>
+    internal void ModelListCancelled() =>
+        ModelListing = new(Models.Count > 0 ? SetupModelListingState.Loaded : SetupModelListingState.NotLoaded, null);
+
     // OpenAI-compatible Chat, Azure OpenAI and Google Vertex AI use this; they are out of the build
     // (Providers/ChatCompletionsLlmClientBase.cs and OpenAiCompatibleChatLlmClient.cs, under Compile Remove;
     // Connect/src/LLM/Darkspyre.Inference.Connect.LLM.Azure and .LLM.Vertex, outside the solution). It moves into their own
@@ -1331,6 +1335,11 @@ public sealed class LlmSettingsManager : InferenceSettingsManager<LlmSettings, L
             Fence(operation.Token);
             llmSettings.LoadedModels(models);
             return SetupEditResult.Applied;
+        }
+        catch (OperationCanceledException)
+        {
+            llmSettings.ModelListCancelled();
+            throw;
         }
         catch (Exception error) when (error is not OperationCanceledException && !IsStopping(operation.Token))
         {

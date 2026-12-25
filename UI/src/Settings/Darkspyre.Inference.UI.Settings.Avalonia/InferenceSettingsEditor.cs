@@ -777,7 +777,7 @@ public sealed class InferenceSettingsEditor : UserControl
         this.modelsLoaded = true;
         try
         {
-            Task<SetupEditResult> loading = this.manager.LoadModelsAsync(this.settings, refresh: false, CancellationToken.None);
+            Task<SetupEditResult> loading = this.manager.LoadModelsAsync(this.settings, refresh: false, this.inputs.ModelListToken);
             this.Changed();
             SetupEditResult result = await loading;
             if (!this.closed) await this.OnFieldEditedAsync(result);

@@ -10,7 +10,9 @@ namespace Darkspyre.Inference.UI.Settings.Avalonia;
 /// <summary>
 /// A connection's models as one table: a Default checkbox, an On switch, the context-limit and thinking-cap
 /// dropdowns and an Advanced button of every row, with Turn all on and off, Refresh list and a filter. The Advanced
-/// button shows a <see cref="ModelAdvancedPanel"/> in the host's sheet. The table owns every cell the field refused, keyed
+/// button shows a <see cref="ModelAdvancedPanel"/> in the host's sheet. A Model ID box with Use model makes a typed ID
+/// the default, and typed text not yet used is pending input; Cancel loading ends the model-list loads in flight. The
+/// table owns every cell the field refused, keyed
 /// by model and cell (a number's text, or the cell of a dropdown, switch, level set or the Default choice, with the
 /// refusal's message; a refused choice control keeps showing the stored value), so it survives the sheet closing and
 /// returns when the sheet opens again; every such cell is reported to the editor as
@@ -31,6 +33,7 @@ internal sealed class ModelTableView : UserControl
     private readonly Action<SetupNotice>? notice;
     private readonly Func<SetupEditResult, Task> edited;
     private readonly Func<SetupEditorInputState.Input> input;
+    private readonly SetupEditorInputState inputs;
     private readonly Dictionary<(string ModelId, string Cell), PendingCell> pending = [];
     private readonly Dictionary<string, SetupModelRow> retained = new(StringComparer.Ordinal);
     private SetupModelTableField field;
@@ -44,6 +47,9 @@ internal sealed class ModelTableView : UserControl
     private readonly Button turnOn;
     private readonly Button turnOff;
     private readonly Button refresh;
+    private readonly Button cancelLoading;
+    private readonly TextBox typed;
+    private readonly Button useTyped;
     private readonly Dictionary<string, ModelRowView> rows = new(StringComparer.Ordinal);
     private readonly List<string> rowOrder = [];
     private readonly CancellationTokenSource lifetime = new();
@@ -57,8 +63,10 @@ internal sealed class ModelTableView : UserControl
     private bool released;
 
     internal ModelTableView(SetupModelTableField field, InferenceSettings settings, IInferenceSettingsManager manager,
-        IAvaloniaSettingsInteractionHost host, ModelSwitches? switches, Action<SetupNotice>? notice, Func<SetupEditResult, Task> edited, Func<SetupEditorInputState.Input> input)
+        IAvaloniaSettingsInteractionHost host, ModelSwitches? switches, Action<SetupNotice>? notice, Func<SetupEditResult, Task> edited, Func<SetupEditorInputState.Input> input,
+        SetupEditorInputState inputs)
     {
+        this.inputs = inputs;
         this.field = field;
         this.settings = settings;
         this.manager = manager;
@@ -72,17 +80,39 @@ internal sealed class ModelTableView : UserControl
         this.turnOff = InferenceSettingsEditor.Button("Turn all off", "outline", () => this.SetShownAsync(false));
         this.refresh = InferenceSettingsEditor.Button("Refresh list", "ghost", this.RefreshAsync);
         this.status = SetupFieldInput.Text(string.Empty, "inference-settings-status");
+        this.cancelLoading = InferenceSettingsEditor.Button("Cancel loading", "ghost", () =>
+        {
+            this.inputs.CancelModelLists();
+            return Task.CompletedTask;
+        });
         this.heading.Children.Add(this.turnOn);
         this.heading.Children.Add(this.turnOff);
         this.heading.Children.Add(this.refresh);
+        this.heading.Children.Add(this.cancelLoading);
         this.heading.Children.Add(this.status);
         this.heading.Children.Add(this.connectionNote);
         this.filter = new TextBox { PlaceholderText = "Filter models" };
         global::Avalonia.Automation.AutomationProperties.SetName(this.filter, "Filter models");
         this.filter.TextChanged += (_, _) => this.ApplyFilter();
+        this.typed = new TextBox { PlaceholderText = "Model ID" };
+        global::Avalonia.Automation.AutomationProperties.SetName(this.typed, "Model ID");
+        this.typed.TextChanged += (_, _) => _ = this.HoldTypedAsync();
+        this.typed.KeyDown += (_, args) =>
+        {
+            if (args.Key != global::Avalonia.Input.Key.Enter) return;
+            args.Handled = true;
+            _ = this.UseTypedAsync();
+        };
+        this.useTyped = InferenceSettingsEditor.Button("Use model", "outline", this.UseTypedAsync);
+        DockPanel typedRow = new();
+        DockPanel.SetDock(this.useTyped, Dock.Right);
+        typedRow.Children.Add(this.useTyped);
+        typedRow.Children.Add(this.typed);
+        typedRow.Classes.Add("inference-settings-choice-search");
         StackPanel layout = new() { Spacing = 12 };
         layout.Classes.Add("inference-settings-model-table");
         layout.Children.Add(this.heading);
+        layout.Children.Add(typedRow);
         layout.Children.Add(this.filter);
         layout.Children.Add(this.headerHost);
         layout.Children.Add(this.rowsPanel);
@@ -323,6 +353,34 @@ internal sealed class ModelTableView : UserControl
             _ = this.EditCellAsync(modelId, DefaultKey, string.Empty, (this.RowFor(modelId)?.DisplayName ?? modelId) + " default", this.field.SetDefault(modelId));
     }
 
+    // Text in the Model ID box that is not in use yet is pending input, so Save never drops it unnoticed.
+    private Task HoldTypedAsync()
+    {
+        bool holds = !string.IsNullOrWhiteSpace(this.typed.Text);
+        if (this.released || holds == this.pending.ContainsKey(TypedCell)) return Task.CompletedTask;
+        if (holds)
+        {
+            const string message = "Press Use model, or clear the Model ID box.";
+            this.pending[TypedCell] = new PendingCell(string.Empty, message, new SetupIssue("input-unapplied", message, this.field.Description.Id));
+        }
+        else this.pending.Remove(TypedCell);
+        return this.PublishAsync(SetupEditResult.Applied);
+    }
+
+    // Makes the typed ID the connection's default model. The field lists it as a row the endpoint does not list.
+    private async Task UseTypedAsync()
+    {
+        string id = this.typed.Text?.Trim() ?? string.Empty;
+        if (id.Length == 0 || this.unavailable || this.released) return;
+        SetupEditResult result = this.field.SetDefault(id);
+        if (result.State == SetupEditState.Applied)
+        {
+            this.pending.Remove(TypedCell);
+            this.typed.Text = string.Empty;
+        }
+        await this.EditCellAsync(id, DefaultKey, string.Empty, id + " default", result);
+    }
+
     /// <summary>The key of a number or limit cell in the pending map.</summary>
     internal static string CellKey(SetupModelValue value) => value.ToString();
 
@@ -334,6 +392,9 @@ internal sealed class ModelTableView : UserControl
 
     // The Default choice is one cell for the whole table: the entry is keyed by the model whose default was refused.
     private const string DefaultKey = "default";
+
+    // The Model ID box belongs to no row, so its entry has no model id.
+    private static readonly (string ModelId, string Cell) TypedCell = (string.Empty, "typed");
 
     /// <summary>The rows shown: the field's, and each retained model that holds a refused cell, in the field's order by name.</summary>
     private IReadOnlyList<SetupModelRow> Rows => this.retained.Count == 0 ? this.field.Rows
@@ -393,7 +454,7 @@ internal sealed class ModelTableView : UserControl
     private void SyncRetained(SetupModelTableField current)
     {
         HashSet<string> present = [.. current.Rows.Select(row => row.ModelId)];
-        foreach (string id in this.pending.Keys.Select(key => key.ModelId).Distinct().Where(id => !present.Contains(id) && !this.retained.ContainsKey(id)).ToArray())
+        foreach (string id in this.pending.Keys.Select(key => key.ModelId).Distinct().Where(id => id.Length > 0 && !present.Contains(id) && !this.retained.ContainsKey(id)).ToArray())
         {
             SetupModelRow last = this.field.Rows.FirstOrDefault(row => row.ModelId == id)
                 ?? new SetupModelRow(id, id, false, false, new SetupLimitChoice(null, "Default", []), new SetupLimitChoice(null, "No cap", []),
@@ -510,12 +571,14 @@ internal sealed class ModelTableView : UserControl
         this.refreshing = true;
         try
         {
-            Task<SetupEditResult> loading = this.manager.LoadModelsAsync(this.settings, refresh: true, this.lifetime.Token);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(this.lifetime.Token, this.inputs.ModelListToken);
+            Task<SetupEditResult> loading = this.manager.LoadModelsAsync(this.settings, refresh: true, cancellation.Token);
             if (!this.released) await this.edited(SetupEditResult.Applied);
             SetupEditResult result = await loading;
             if (!this.released) await this.edited(result);
         }
-        catch (OperationCanceledException) { }
+        // A cancelled load leaves the last list; the redraw drops its loading status.
+        catch (OperationCanceledException) { if (!this.released) await this.edited(SetupEditResult.Applied); }
         catch (Exception) { /* The listing keeps its state; the status line shows what the load reported. */ }
         finally { this.refreshing = false; }
         if (!this.released) await this.ReadSwitchesAsync();
@@ -550,6 +613,9 @@ internal sealed class ModelTableView : UserControl
         this.turnOn.IsEnabled = !this.unavailable && this.switchReading?.ConnectionOn == true;
         this.turnOff.IsEnabled = !this.unavailable && this.switchReading?.ConnectionOn == true;
         this.refresh.IsEnabled = !this.unavailable;
+        this.cancelLoading.IsVisible = this.field.Listing.State == SetupModelListingState.Loading;
+        this.typed.IsEnabled = !this.unavailable;
+        this.useTyped.IsEnabled = !this.unavailable;
         this.filter.IsEnabled = !this.unavailable;
         foreach (ModelRowView row in this.rows.Values) row.Default.IsEnabled = !this.unavailable;
     }

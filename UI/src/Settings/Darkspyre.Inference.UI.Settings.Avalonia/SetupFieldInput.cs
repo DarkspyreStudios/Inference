@@ -180,6 +180,17 @@ public sealed class SetupFieldInput : UserControl
         this.Render();
     }
 
+    // Ends the model list's load, and with it the provider request.
+    private Task CancelLoadingAsync()
+    {
+        this.choiceGeneration++;
+        this.choiceCancellation?.Cancel();
+        this.loading = false;
+        this.choiceIssue = "Loading cancelled.";
+        this.Render();
+        return Task.CompletedTask;
+    }
+
     /// <summary>Stops the field's work, as when it leaves the editor or the editor closes. A view moved between panels keeps working.</summary>
     internal void Release()
     {
@@ -210,7 +221,7 @@ public sealed class SetupFieldInput : UserControl
         if (this.field is SetupModelTableField)
         {
             // The models table is the field's whole view; its rows carry the controls, so no label wraps it.
-            this.modelTable = new ModelTableView((SetupModelTableField)this.field, this.settings, this.manager, this.host, this.switches, this.notice, this.edited, () => this.Input);
+            this.modelTable = new ModelTableView((SetupModelTableField)this.field, this.settings, this.manager, this.host, this.switches, this.notice, this.edited, () => this.Input, this.inputs);
             StackPanel layout = new() { Spacing = 4 };
             layout.Children.Add(this.modelTable);
             layout.Children.Add(this.error);
@@ -613,6 +624,8 @@ public sealed class SetupFieldInput : UserControl
             refresh.IsEnabled = !this.loading && !unavailable;
             this.choiceActions.Children.Add(refresh);
         }
+        if (this.loading && choice.Description.Id == "model")
+            this.choiceActions.Children.Add(InferenceSettingsEditor.Button("Cancel loading", "ghost", this.CancelLoadingAsync));
         if (this.continuation is not null && choice.Capabilities.SupportsPaging != InferenceSupport.Unsupported)
         {
             Button more = InferenceSettingsEditor.Button("Load more", "ghost", this.LoadMoreAsync);

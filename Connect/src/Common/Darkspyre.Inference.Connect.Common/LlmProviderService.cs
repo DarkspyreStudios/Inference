@@ -648,7 +648,8 @@ public sealed partial class LlmProviderService : ILlmTextTokenizer, IDisposable,
 
     /// <summary>Asks the provider for the connection's models again and keeps the new list.</summary>
     /// <gotcha>Each demand dispatches its own read after prior production finishes. Cancellation stops the caller's
-    /// wait; a dispatched read remains owned by the shared cache through completion.</gotcha>
+    /// wait. In the committed view a dispatched read remains owned by the shared cache through completion; in a
+    /// private view, such as a settings object's, the read is cancelled when its last waiting caller cancels.</gotcha>
     public async Task<IReadOnlyList<LlmModel>> RefreshModelsAsync(
         string connectionId,
         CancellationToken cancellationToken = default)
