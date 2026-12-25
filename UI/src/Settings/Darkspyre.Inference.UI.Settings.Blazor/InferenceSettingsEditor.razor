@@ -695,9 +695,13 @@
         }
         if (_disposed || !ReferenceEquals(settings, Settings)) { return; }
         _actionResult = outcome;
-        // An action can change values, such as a sign-in credential or a resolved pack.
-        _editVersion++;
-        _inputs.ChoiceReloads++;
+        // An action can change values, such as a sign-in credential or a resolved pack. The model test changes none, so
+        // after it the lists already read stay.
+        if (action.Purpose != SetupActionPurpose.Test)
+        {
+            _editVersion++;
+            _inputs.ChoiceReloads++;
+        }
         _inputs.Reconcile(Settings);
         RefreshValidation();
         StateHasChanged();

@@ -31,6 +31,10 @@
     gap: var(--inference-settings-action-gap, .75rem);
 }
 
+.inference-settings-editor__choice-list {
+    display: contents;
+}
+
 .inference-settings-editor__choice {
     display: grid;
     gap: .125rem;
