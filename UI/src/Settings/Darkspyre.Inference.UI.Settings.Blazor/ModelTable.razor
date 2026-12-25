@@ -3,7 +3,8 @@
 
 @* A connection's models as one table: a Default checkbox, an On switch, the context-limit and thinking-cap dropdowns and an
    Advanced button of every row, with Turn all on and off, Refresh list and a filter. Advanced opens ModelAdvancedPanel in a
-   sheet. The table owns every cell the field refused, keyed by model and cell, so it survives the sheet closing; every such
+   sheet. A Model ID box with Use model makes a typed ID the default, and typed text not yet used is pending input; Cancel
+   loading ends the model-list loads in flight. The table owns every cell the field refused, keyed by model and cell, so it survives the sheet closing; every such
    cell is pending input on the table's own field, which blocks Save, and marks its row's Advanced button. A model that leaves
    the field while it holds such a cell stays as an unlisted row until no cell is held. The table reads no model list on its
    own: the editor loads it, and Refresh list asks for a fresh one. *@
@@ -12,9 +13,16 @@
         <Button Variant="Button.ButtonVariant.Outline" Disabled="@(!CanSwitch)" OnClick="() => SetShownAsync(true)">Turn all on</Button>
         <Button Variant="Button.ButtonVariant.Outline" Disabled="@(!CanSwitch)" OnClick="() => SetShownAsync(false)">Turn all off</Button>
         <Button Variant="Button.ButtonVariant.Ghost" Disabled="@Unavailable" OnClick="RefreshAsync">Refresh list</Button>
+        @if (Field.Listing.State == SetupModelListingState.Loading)
+        { <Button Variant="Button.ButtonVariant.Ghost" OnClick="CancelLoading">Cancel loading</Button> }
         @if (StatusText is { } status) { <span class="inference-model-table__muted" role="status">@status</span> }
         @if (_reading is { ConnectionOn: false })
         { <span class="inference-model-table__muted">This connection is off. Turn it on in the Connections list to change its models.</span> }
+    </div>
+    <div class="inference-model-table__typed" @oninput="args => HoldTypedAsync(args.Value?.ToString())" @onkeydown="TypedKeyAsync">
+        <Input Value="@_typed" ValueChanged="@(value => HoldTypedAsync(value))" Placeholder="Model ID" aria-label="Model ID"
+               Disabled="@Unavailable" />
+        <Button Variant="Button.ButtonVariant.Outline" Disabled="@Unavailable" OnClick="UseTypedAsync">Use model</Button>
     </div>
     <Input Value="@_filter" ValueChanged="@(value => _filter = value ?? string.Empty)" Placeholder="Filter models"
            aria-label="Filter models" Disabled="@Unavailable" />
@@ -78,6 +86,9 @@
     private const string DefaultOption = "default";
     // The Default choice is one cell for the whole table: the entry is keyed by the model whose default was refused.
     private const string DefaultKey = "default";
+    // The Model ID box belongs to no row, so its entry has no model id.
+    private static readonly (string ModelId, string Cell) TypedCell = (string.Empty, "typed");
+    private string _typed = string.Empty;
     /// <summary>The key of the reasoning levels' cell in the pending map.</summary>
     internal const string LevelsKey = "levels";
 
@@ -169,7 +180,7 @@
     private void SyncRetained()
     {
         HashSet<string> present = [.. Field.Rows.Select(row => row.ModelId)];
-        foreach (string id in _pending.Keys.Select(key => key.ModelId).Distinct().Where(id => !present.Contains(id) && !_retained.ContainsKey(id)).ToArray())
+        foreach (string id in _pending.Keys.Select(key => key.ModelId).Distinct().Where(id => id.Length > 0 && !present.Contains(id) && !_retained.ContainsKey(id)).ToArray())
         {
             SetupModelRow last = _seenRows.FirstOrDefault(row => row.ModelId == id)
                 ?? new SetupModelRow(id, id, false, false, new SetupLimitChoice(null, "Default", []), new SetupLimitChoice(null, "No cap", []),
@@ -242,13 +253,54 @@
             string message = result.Issues.Count > 0 ? result.Issues[0].Message : "The edit was not applied.";
             _pending[(modelId, cell)] = new(text, message, new SetupIssue("input-invalid", subject + ": " + message, Field.Description.Id));
         }
+        await PublishAsync(result);
+    }
+
+    private async Task PublishAsync(SetupEditResult result)
+    {
         // The table's one entry in the editor's input state holds every pending cell: Save is blocked while any is held.
-        SetupEditorInputState.Input input = (EditorInputs ?? _standaloneInputs).Get(Field.Description.Id);
+        SetupEditorInputState.Input input = Inputs.Get(Field.Description.Id);
         input.Pending = _pending.Count > 0;
         input.Issues = [.. _pending.Values.Select(held => held.Issue)];
         StateHasChanged();
         await Edited.InvokeAsync(result);
     }
+
+    private SetupEditorInputState Inputs => EditorInputs ?? _standaloneInputs;
+
+    // Text in the Model ID box that is not in use yet is pending input, so Save never drops it unnoticed.
+    private Task HoldTypedAsync(string? value)
+    {
+        _typed = value ?? string.Empty;
+        bool holds = !string.IsNullOrWhiteSpace(_typed);
+        if (_disposed || holds == _pending.ContainsKey(TypedCell)) { return Task.CompletedTask; }
+        if (holds)
+        {
+            const string message = "Press Use model, or clear the Model ID box.";
+            _pending[TypedCell] = new(string.Empty, message, new SetupIssue("input-unapplied", message, Field.Description.Id));
+        }
+        else { _pending.Remove(TypedCell); }
+        return PublishAsync(SetupEditResult.Applied);
+    }
+
+    private Task TypedKeyAsync(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args) =>
+        args.Key == "Enter" ? UseTypedAsync() : Task.CompletedTask;
+
+    // Makes the typed ID the connection's default model. The field lists it as a row the endpoint does not list.
+    private async Task UseTypedAsync()
+    {
+        string id = _typed.Trim();
+        if (id.Length == 0 || Unavailable || _disposed) { return; }
+        SetupEditResult result = Field.SetDefault(id);
+        if (result.State == SetupEditState.Applied)
+        {
+            _pending.Remove(TypedCell);
+            _typed = string.Empty;
+        }
+        await EditCellAsync(id, DefaultKey, string.Empty, id + " default", result);
+    }
+
+    private void CancelLoading() => Inputs.CancelModelLists();
 
     private async Task AdvancedOpenChangedAsync(bool open)
     {
@@ -304,12 +356,14 @@
         _refreshing = true;
         try
         {
-            Task<SetupEditResult> loading = Manager.LoadModelsAsync(Settings, refresh: true, _lifetime.Token);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, Inputs.ModelListToken);
+            Task<SetupEditResult> loading = Manager.LoadModelsAsync(Settings, refresh: true, cancellation.Token);
             await Edited.InvokeAsync(SetupEditResult.Applied);
             SetupEditResult result = await loading;
             if (!_disposed) { await Edited.InvokeAsync(result); }
         }
-        catch (OperationCanceledException) { }
+        // A cancelled load leaves the last list; the redraw drops its loading status.
+        catch (OperationCanceledException) { if (!_disposed) { await Edited.InvokeAsync(SetupEditResult.Applied); } }
         catch (Exception) { /* The listing keeps its state; the status line shows what the load reported. */ }
         finally { _refreshing = false; }
         if (!_disposed) { await ReadSwitchesAsync(); }

@@ -349,7 +349,7 @@
         InferenceSettings settings = Settings;
         try
         {
-            Task<SetupEditResult> loading = Manager.LoadModelsAsync(settings, refresh: false, CancellationToken.None);
+            Task<SetupEditResult> loading = Manager.LoadModelsAsync(settings, refresh: false, _inputs.ModelListToken);
             StateHasChanged();
             SetupEditResult result = await loading;
             if (!_disposed && ReferenceEquals(settings, Settings)) { await OnFieldEditedAsync(result); }

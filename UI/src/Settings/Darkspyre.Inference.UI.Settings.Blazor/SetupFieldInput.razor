@@ -136,6 +136,8 @@
                         @if (choice.Capabilities.SupportsRefresh != InferenceSupport.Unsupported)
                         { <Button Variant="Button.ButtonVariant.Ghost" Disabled="@(_loading || Unavailable)"
                                   OnClick="RefreshChoicesAsync">Refresh choices</Button> }
+                        @if (_loading && choice.Description.Id == "model")
+                        { <Button Variant="Button.ButtonVariant.Ghost" OnClick="CancelLoading">Cancel loading</Button> }
                         @if (_continuation is not null && choice.Capabilities.SupportsPaging != InferenceSupport.Unsupported)
                         { <Button Variant="Button.ButtonVariant.Ghost" Disabled="@(_loading || Unavailable)" OnClick="LoadMoreAsync">Load more</Button> }
                     </div>
@@ -313,6 +315,15 @@
         _continuation = null;
         _choiceIssue = Unavailable ? null : "Refresh choices to load this list.";
         _loading = false;
+    }
+
+    // Ends the model list's load, and with it the provider request.
+    private void CancelLoading()
+    {
+        _choiceGeneration++;
+        _choiceCancellation?.Cancel();
+        _loading = false;
+        _choiceIssue = "Loading cancelled.";
     }
 
     private async Task ApplyAsync(SetupEditResult result)
