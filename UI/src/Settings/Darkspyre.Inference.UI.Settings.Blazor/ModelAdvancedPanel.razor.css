@@ -1,0 +1,43 @@
+.inference-model-advanced {
+    display: grid;
+    gap: 1rem;
+    min-width: min(20rem, 100%);
+}
+
+.inference-model-advanced section {
+    display: grid;
+    gap: .5rem;
+}
+
+.inference-model-advanced h3,
+.inference-model-advanced p {
+    margin: 0;
+}
+
+.inference-model-advanced h3 {
+    font-weight: 600;
+}
+
+.inference-model-advanced__help {
+    color: var(--color-muted-foreground);
+    font-size: .875rem;
+}
+
+.inference-model-advanced__error {
+    color: var(--color-destructive);
+    font-size: .875rem;
+    white-space: pre-line;
+}
+
+.inference-model-advanced__pairs {
+    display: grid;
+    grid-template-columns: 1fr minmax(10rem, auto);
+    align-items: center;
+    gap: .375rem .75rem;
+}
+
+.inference-model-advanced__levels {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem .75rem;
+}

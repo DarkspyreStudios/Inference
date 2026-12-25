@@ -1,8 +1,8 @@
 # Darkspyre.Inference.UI.Settings.Core
 
 The UI-neutral pieces the Avalonia and Blazor setup editors share: the host contracts `IInferenceSettingsInteractionHost`
-and `IInferenceSettingsPathPicker`, the editor's `SetupEditorState`, and exact number editing with
-`SetupNumberEdit<T>`. A host references the editor for its UI framework, which brings this package with it.
+and `IInferenceSettingsPathPicker`, the editor's `SetupEditorState`, the models table's `ModelSwitches` and the
+`SetupNotice` an editor raises, and exact number editing with `SetupNumberEdit<T>`. A host references the editor for its UI framework, which brings this package with it.
 
 ## Install
 

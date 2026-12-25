@@ -5,9 +5,9 @@ Connect, Tensor or a UI framework's DLLs.
 
 | Package | Holds |
 | --- | --- |
-| `Darkspyre.Inference.UI.Settings.Core` | UI-neutral pieces both editors share: `IInferenceSettingsInteractionHost`, `IInferenceSettingsPathPicker`, `SetupEditorState`, `SetupNumberEdit<T>` and the editor's input state. Namespace `Darkspyre.Inference.UI.Settings`. |
-| `Darkspyre.Inference.UI.Settings.Avalonia` | The Avalonia editor: `InferenceSettingsEditor`, `SetupInstallStatusCard`, `IAvaloniaSettingsInteractionHost` and the form layout's `SetupFormSlot`, `ModelSwitches`, `ModelSwitchReading`, `ModelSwitchState`, `SetupNotice` and `SetupNoticeLevel`. Namespace `Darkspyre.Inference.UI.Settings.Avalonia`. |
-| `Darkspyre.Inference.UI.Settings.Blazor` | The Blazor editor, drawn with Lumeo: the `InferenceSettingsEditor` and `ConnectionTabs` components and their field, number input, model pack card, install chip and status card components. Namespace `Darkspyre.Inference.UI.Settings.Blazor`. |
+| `Darkspyre.Inference.UI.Settings.Core` | UI-neutral pieces both editors share: `IInferenceSettingsInteractionHost`, `IInferenceSettingsPathPicker`, `SetupEditorState`, `SetupNumberEdit<T>`, `ModelSwitches`, `ModelSwitchReading`, `ModelSwitchState`, `SetupNotice`, `SetupNoticeLevel` and the editor's input state. Namespace `Darkspyre.Inference.UI.Settings`. |
+| `Darkspyre.Inference.UI.Settings.Avalonia` | The Avalonia editor: `InferenceSettingsEditor`, `SetupInstallStatusCard`, `IAvaloniaSettingsInteractionHost` and the form layout's `SetupFormSlot`. Namespace `Darkspyre.Inference.UI.Settings.Avalonia`. |
+| `Darkspyre.Inference.UI.Settings.Blazor` | The Blazor editor, drawn with Lumeo: the `InferenceSettingsEditor` component, its field, number input, models table, model Advanced panel, model pack card, install chip and status card components, and its `SetupFormSlot`. Namespace `Darkspyre.Inference.UI.Settings.Blazor`. |
 
 A host references the editor for its UI framework, which brings Core with it.
 
@@ -33,18 +33,22 @@ shows the latest progress with the completed action result.
 ## Blazor editor
 
 The Blazor editor shows the same regions, wording, options and states as the Avalonia editor, drawn with Lumeo
-components and its own scoped CSS, which reads the Lumeo theme's colours. The sections below describe both editors. It
-takes `Settings`, `Manager` and `Host` as parameters and reports `CommitCompleted`, `StepChanged` and `StateChanged`
-as event callbacks:
+components and its own scoped CSS, which reads the Lumeo theme's colours. A change to what one editor shows or does is
+made in both. The sections below describe both editors. It takes `Settings`, `Manager` and `Host` as parameters and
+reports `CommitCompleted`, `StepChanged`, `StateChanged` and `Notice` as event callbacks:
 
 ```razor
 <InferenceSettingsEditor Settings="settings" Manager="manager" Host="interactionHost"
                          CommitCompleted="OnCommitCompleted" StateChanged="OnStateChanged" />
 ```
 
-`ShowSaveButton`, `ShowHeading`, `ShowActionEffects` and `ShowStepList` are parameters; `IntroContent`,
-`SupplementaryContent` and `MoreOptionsContent` are render fragments. `ConnectionTabs` takes the same `Settings`,
-`Manager`, `Host`, `MoreOptionsContent` and `ModelTabContent` and draws its tabs with Lumeo's `Tabs`. The Blazor editor copies a device code
+`ShowSaveButton`, `ShowHeading`, `ShowActionEffects`, `ShowStepList`, `UseEditForm`, `FormSlots` and `Switches` are
+parameters; `IntroContent`, `SupplementaryContent`, `MoreOptionsContent` and each slot's `Content` are render
+fragments.
+
+Three things follow from the browser. The Advanced panel opens in a Lumeo `Sheet` that the editor draws, because the
+Blazor host contract has no layered surface of its own; the host's Lumeo setup supplies what a sheet needs. A refused
+save brings the first field with an error into view by focusing it. The editor copies a device code
 with the browser's `navigator.clipboard.writeText` and shows the result, `Sign-in code copied to clipboard.` or a
 request to select and copy the code, under the code. A browser can refuse the automatic copy that no click started;
 **Copy code** then copies it. `SetupNumberInput.razor` adapts Lumeo's NumberInput; `THIRD-PARTY-NOTICES.md` carries its
@@ -122,9 +126,7 @@ action, not the last authentication check. A step with no sign-in action offers 
 recheck instead. The tail leaves out the actions the shared control or checklist draws. The editor runs the check once
 when such a step is first shown, and again after a sign-in completes.
 
-On a step whose `ActionIds` contains `test`, choosing a model from the `model` field's list, or
-typing one and pressing Enter or leaving the box, runs the test. Text typed into the manual box,
-which shows while no choice is listed, applies on each change and starts no test. A test result
+The model test runs only when its button is pressed; choosing or typing a model runs nothing. A test result
 shows "Test reply received in 1.4 s", the result's `Message`, and a **Test again** button.
 
 ## Editing an existing connection
@@ -140,13 +142,13 @@ Each block's actions show at the block's end and run as in the step layout.
 The models block holds one `SetupModelTableField`: the connection's models as rows with a Default checkbox, the model,
 an On toggle, Context limit and Thinking cap dropdowns and an Advanced… button, with Turn all on, Turn all off, Refresh
 list and a filter. Rows are keyed by model id; a row's controls are created once and updated in place, and the row order
-rebuilds only when the set of ids changes. The table reads the model list once when the form opens and again only on
-Refresh list. The dropdowns apply through `SetupModelTableField.SetValue`.
+rebuilds only when the set of ids changes. The editor reads the model list once when the form opens, and the table asks
+for a fresh one only on Refresh list. The dropdowns apply through `SetupModelTableField.SetValue`.
 
-Advanced… shows a plain `ModelAdvancedPanel` control through `IAvaloniaSettingsInteractionHost.ShowSheetAsync(source,
-title, content, token)`, titled "Advanced: <model>". The host owns the layered surface (a Sheet in the app), its
-scrolling and every way to close it; the editor draws no overlay of its own, and the call returns when the person closes
-the sheet. The panel holds the six kept request values (temperature, top_p, top_k, presence and frequency penalty,
+Advanced… shows a plain `ModelAdvancedPanel` in a sheet titled "Advanced: <model>". In Avalonia the panel goes through
+`IAvaloniaSettingsInteractionHost.ShowSheetAsync(source, title, content, token)`: the host owns the layered surface (a
+Sheet in the app), its scrolling and every way to close it, the editor draws no overlay of its own, and the call returns
+when the person closes the sheet. The panel holds the six kept request values (temperature, top_p, top_k, presence and frequency penalty,
 maximum output tokens) as number boxes, the support switches as Default, Supported or Unsupported dropdowns, and the
 reasoning levels as checkboxes with "Use the model's levels". A row whose `Switches` are empty offers no capability
 controls, so its panel shows only the number cells; a null `ReasoningLevels` still means the catalog's levels. Every edit applies to the draft as it is made, through
@@ -169,7 +171,7 @@ while the table is, or when the table shows no row for the model.
 
 The form layout adds four members to the editor:
 
-- `FormSlots` places host controls in a group, at its start or end, as a `SetupFormSlot(GroupId, AtStart, Content)`.
+- `FormSlots` places host content in a group, at its start or end, as a `SetupFormSlot(GroupId, AtStart, Content)`.
 - `Switches` supplies the On column as a `ModelSwitches(Read, Set)`; `Read` answers each model's
   `ModelSwitchReading(ConnectionOn, Models)` with each model's `ModelSwitchState(On, Effective)`. `Set` applies a toggle; null `Switches` hides the column. When the connection is off, its model switches and bulk actions are unavailable.
 - `Notice` raises a `SetupNotice(Title, Message, Level)` for a passing action result or a switch message, for the host
@@ -180,8 +182,7 @@ The form layout adds four members to the editor:
 connection and the engine entry still use. The host frames the form with the connection's name and saves through
 `SaveAsync`; `CommitCompleted` reports the result, and a refused save marks each issue's field and brings the first
 field with an error into view. `State` and `StateChanged` report the editor's `SetupEditorState`, so the host enables
-its Save from `CanSave` and asks before discarding unsaved changes. The Blazor editor keeps its `ConnectionTabs` and
-step layout.
+its Save from `CanSave` and asks before discarding unsaved changes.
 
 ## Showing a folder
 

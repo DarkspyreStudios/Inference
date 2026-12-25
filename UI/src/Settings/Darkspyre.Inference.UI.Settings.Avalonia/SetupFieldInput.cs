@@ -22,7 +22,6 @@ public sealed class SetupFieldInput : UserControl
     private readonly InferenceSettings settings;
     private readonly SetupEditorInputState inputs;
     private readonly Func<SetupEditResult, Task> edited;
-    private readonly Func<SetupFieldInput, Task>? chosen;
     private readonly ModelSwitches? switches;
     private readonly Action<SetupNotice>? notice;
     private readonly bool sensitiveInput;
@@ -77,12 +76,10 @@ public sealed class SetupFieldInput : UserControl
     /// <param name="inputs">The editor's typed input, kept across steps.</param>
     /// <param name="edited">Receives the result after each edit is applied to the field.</param>
     /// <param name="sensitiveInput">True masks a text field's input and keeps the typed text when the field is redrawn.</param>
-    /// <param name="chosen">Receives the input after a choice is picked from the list, or typed and committed, and applied.
-    /// Text typed into the manual box applies on each change and does not count as a choice.</param>
     /// <param name="switches">The host's switches for a models table's On column; null hides the column.</param>
     /// <param name="notice">Raises a models table's switch message to the editor.</param>
     internal SetupFieldInput(SetupField field, InferenceSettings settings, IInferenceSettingsManager manager, IAvaloniaSettingsInteractionHost host,
-        SetupEditorInputState inputs, Func<SetupEditResult, Task> edited, bool sensitiveInput = false, Func<SetupFieldInput, Task>? chosen = null,
+        SetupEditorInputState inputs, Func<SetupEditResult, Task> edited, bool sensitiveInput = false,
         ModelSwitches? switches = null, Action<SetupNotice>? notice = null)
     {
         this.field = field;
@@ -91,7 +88,6 @@ public sealed class SetupFieldInput : UserControl
         this.host = host;
         this.inputs = inputs;
         this.edited = edited;
-        this.chosen = chosen;
         this.switches = switches;
         this.notice = notice;
         this.sensitiveInput = sensitiveInput;
@@ -330,7 +326,7 @@ public sealed class SetupFieldInput : UserControl
             this.fixedChoices.SelectionChanged += (_, _) =>
             {
                 if (!this.syncing && this.fixedChoices.SelectedItem is SetupChoice picked && picked.Value != this.Value && this.field is SetupChoiceField current)
-                    _ = this.ChooseAsync(current, picked.Value);
+                    _ = this.SetChoiceAsync(current, picked.Value);
             };
             layout.Children.Add(this.fixedChoices);
         }
@@ -351,14 +347,14 @@ public sealed class SetupFieldInput : UserControl
             this.openChoices.SelectionChanged += (_, _) =>
             {
                 if (!this.syncing && this.openChoices.SelectedItem is SetupChoice picked && picked.Value != this.Value && this.field is SetupChoiceField current)
-                    _ = this.ChooseAsync(current, picked.Value);
+                    _ = this.SetChoiceAsync(current, picked.Value);
             };
             // A value typed by hand is taken when the person leaves the box or presses Enter.
             void Commit()
             {
                 if (this.syncing || this.field is not SetupChoiceField { AllowsManualEntry: true } current) return;
                 string typed = this.openChoices.Text ?? string.Empty;
-                if (typed != this.Value) _ = this.ChooseAsync(current, typed);
+                if (typed != this.Value) _ = this.SetChoiceAsync(current, typed);
             }
             this.openChoices.LostFocus += (_, _) => Commit();
             this.openChoices.AddHandler(KeyDownEvent, (_, args) =>
@@ -604,7 +600,7 @@ public sealed class SetupFieldInput : UserControl
             {
                 ModelPackCard card = new(option, option.Value == shown, () =>
                 {
-                    if (!this.Unavailable && option.Value != this.Value && this.field is SetupChoiceField current) _ = this.ChooseAsync(current, option.Value);
+                    if (!this.Unavailable && option.Value != this.Value && this.field is SetupChoiceField current) _ = this.SetChoiceAsync(current, option.Value);
                 })
                 { IsEnabled = !unavailable };
                 this.packCards.Children.Add(card);
@@ -703,13 +699,6 @@ public sealed class SetupFieldInput : UserControl
     {
         this.Value = value;
         return this.ApplyAsync(current.SetValue(value));
-    }
-
-    // A choice picked from the list, or typed and committed: applied, then reported as chosen.
-    private async Task ChooseAsync(SetupChoiceField current, string value)
-    {
-        await this.SetChoiceAsync(current, value);
-        if (!this.disposed && !this.Input.Pending && this.chosen is { } report) await report(this);
     }
 
     private Task SetUriAsync(SetupUriField current, string value)
