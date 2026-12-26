@@ -209,7 +209,9 @@ schema does not declare are ignored at every depth: each `additionalProperties` 
 is left out of the check, so a `oneOf` or `anyOf` branch matches arguments that carry another branch's members. The
 handler receives the arguments as the model sent them. Arguments that
 fail the check go back to the model as the error result `Tool '{name}' arguments were rejected:` followed by one
-`{location}: {message}` line per error, the handler does not run and the turn continues. A schema that cannot be
+`{location}: {message}` line per error, the handler does not run and the turn continues. A `oneOf` branch's
+discriminator is the properties the branch itself fixes with `const`: when the arguments match those of exactly one branch, the other
+branches add no line. A structured answer's errors follow the same rule. A schema that cannot be
 checked lets the handler run. The tool event records the model's arguments as JSON when they parse, otherwise as a
 JSON string. Arguments that are not a JSON object, such as cut-off text, are kept in history and in Responses and
 Anthropic replay state as `{}`, because a provider reads replayed arguments as JSON. Stored arguments may be any string; continuation state whose calls do not match the message, or whose
@@ -1120,7 +1122,7 @@ The package also includes `Darkspyre.Inference.Connect.TTS` for external
 PocketTTS HTTP synthesis and `Darkspyre.Inference.Connect.Audio` for external TangoFlux generation.
 They are included in the Connect product project, not separate NuGets. See
 [PocketTTS integration](#pockettts-speech) and
-[TangoFlux integration](#tangoflux-audio). The coordinated source package version is **11.23.1**.
+[TangoFlux integration](#tangoflux-audio). The coordinated source package version is **11.23.2**.
 
 The packages target .NET 11. Credentials
 for direct API transports remain owned by the host through `ILlmConnectionSource`; the connector
@@ -4382,7 +4384,7 @@ uncertain outcome requires readback first. The
 [generic editor example](../Common/examples/Darkspyre.Inference.Setup.Examples/README.md) compiles the
 same renderer against both Connect and Tensor. No UI framework is shipped in these packages.
 
-These contracts use the synchronized source package version 11.23.1. The old LLM setup-input/action description
+These contracts use the synchronized source package version 11.23.2. The old LLM setup-input/action description
 types were replaced by Common setup contracts in the 11.3.0-rc.1 breaking-contract release.
 Settings objects carry provider-owned unsaved-change state, the current authentication interaction and
 explicit choice capabilities for the shared Settings editor.

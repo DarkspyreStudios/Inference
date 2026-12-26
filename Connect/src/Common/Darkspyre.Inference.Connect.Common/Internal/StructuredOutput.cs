@@ -74,7 +74,8 @@ internal static class StructuredOutput
 
     /// <summary>The result of checking a JSON text against a schema.</summary>
     /// <param name="Checked">False when the schema could not be built or evaluated.</param>
-    /// <param name="Errors">One line per failed check; superfluous members are not errors.</param>
+    /// <param name="Errors">One line per failed check; superfluous members are not errors. Of a <c>oneOf</c> whose
+    /// discriminator names exactly one branch, the other branches add no line.</param>
     /// <param name="Instance">The parsed value, unchanged; default when the text is not JSON.</param>
     /// <param name="Failures">Schema-owned identifying facts for the failed checks.</param>
     internal sealed record Evaluation(bool Checked, IReadOnlyList<string> Errors, JsonElement Instance,
@@ -129,7 +130,12 @@ internal static class StructuredOutput
             var rootBase = new Uri(results.SchemaLocation.GetLeftPart(UriPartial.Query));
             var errors = new List<string>();
             var failures = new List<LlmStructuredOutputFailure>();
-            foreach (EvaluationResults detail in (results.Details ?? []).Prepend(results))
+            EvaluationResults[] nodes = [.. (results.Details ?? []).Prepend(results)];
+            List<(string Path, string Instance)> others = OtherBranches(nodes, tolerant!, instance);
+            EvaluationResults[] named = [.. nodes.Where(node => !others.Any(branch => IsWithin(node.EvaluationPath.ToString(), branch.Path)
+                && IsWithin(node.InstanceLocation.ToString(), branch.Instance)))];
+            // An answer without an error line reads as valid, so a failed check never loses them all.
+            foreach (EvaluationResults detail in named.Any(node => node.Errors is { Count: > 0 }) ? named : nodes)
             {
                 if (detail.Errors is null) continue;
                 bool report = !detail.IsValid;
@@ -153,6 +159,75 @@ internal static class StructuredOutput
             return new(false, [$"could not be checked: {exception.Message}"], instance, []);
         }
     }
+
+    // A branch's discriminator is the members it fixes with const. When the input matches those of exactly one branch of a
+    // oneOf, the input means that branch, and what the others say about it is noise. Returns those other branches, each by
+    // its path in the schema and the input location it was checked against.
+    private static List<(string Path, string Instance)> OtherBranches(EvaluationResults[] nodes, JsonNode built,
+        JsonElement instance)
+    {
+        var others = new List<(string, string)>();
+        IEnumerable<EvaluationResults> branches = nodes.Where(node => node.EvaluationPath.SegmentCount >= 2
+            && node.EvaluationPath[node.EvaluationPath.SegmentCount - 2].ToString() == "oneOf");
+        foreach (var oneOf in branches.GroupBy(node =>
+        {
+            string path = node.EvaluationPath.ToString();
+            return (Path: path[..path.LastIndexOf('/')], Instance: node.InstanceLocation.ToString());
+        }))
+        {
+            EvaluationResults[] matching = [.. oneOf.Where(node =>
+                MatchesDiscriminator(Applied(built, node.EvaluationPath), node.InstanceLocation.Evaluate(instance)))];
+            if (matching.Length != 1) continue;
+            others.AddRange(oneOf.Where(node => node != matching[0])
+                .Select(node => (node.EvaluationPath.ToString(), node.InstanceLocation.ToString())));
+        }
+        return others;
+    }
+
+    // The schema an evaluation path applies, walked through the built document. A node's SchemaLocation cannot serve:
+    // below an items keyword it addresses nothing. The evaluation path names that keyword twice.
+    private static JsonNode? Applied(JsonNode built, JsonPointer path)
+    {
+        JsonNode? current = built;
+        for (int index = 0; index < path.SegmentCount; index++)
+        {
+            string segment = path[index].ToString();
+            if (current is JsonObject named && NamedSubschemaKeywords.Contains(segment) && index + 1 < path.SegmentCount)
+            {
+                // The next segment is a name, which may itself read like a keyword.
+                string name = path[++index].ToString().Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
+                current = (named[segment] as JsonObject)?[name];
+                continue;
+            }
+            current = current switch
+            {
+                JsonObject schema => schema[segment],
+                JsonArray branches when path[index].ToInt() is int branch && branch >= 0 && branch < branches.Count => branches[branch],
+                _ => null,
+            };
+            if (segment == "items" && index + 1 < path.SegmentCount && path[index + 1].ToString() == "items") index++;
+        }
+        return current;
+    }
+
+    private static bool MatchesDiscriminator(JsonNode? branch, JsonElement? value)
+    {
+        if (branch is not JsonObject declaration || declaration["properties"] is not JsonObject properties
+            || value is not { ValueKind: JsonValueKind.Object } members) return false;
+        bool discriminated = false;
+        foreach ((string name, JsonNode? property) in properties)
+        {
+            if (property is not JsonObject declared || !declared.TryGetPropertyValue("const", out JsonNode? expected)) continue;
+            if (!members.TryGetProperty(name, out JsonElement actual)
+                || !JsonNode.DeepEquals(expected, JsonNode.Parse(actual.GetRawText()))) return false;
+            discriminated = true;
+        }
+        return discriminated;
+    }
+
+    // Whether one JSON Pointer is the other or lies under it.
+    private static bool IsWithin(string pointer, string root) =>
+        pointer == root || pointer.StartsWith(root + "/", StringComparison.Ordinal);
 
     public static LlmStructuredOutputValidation Validate(
         string text,
