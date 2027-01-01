@@ -431,6 +431,11 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
                     {
                         continue;
                     }
+                    // TEMPORARY DIAGNOSTIC (remove after the context-limit investigation): dump the raw catalog entry.
+                    if (id.Contains("astra", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "codex-catalog-" + id + ".json"), model.GetRawText()); } catch (Exception) { }
+                    }
                     // A model that allows experimental context takes its catalog maximum; the live limit test confirmed
                     // Codex accepts requests that large.
                     bool experimental = model.TryGetProperty("supports_experimental_context", out JsonElement flag)
