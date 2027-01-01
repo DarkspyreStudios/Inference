@@ -3803,7 +3803,7 @@ Actual media, selected resources and their opaque continuation make occupancy un
 Responses, direct Codex and Bedrock Converse record the provider's reported input
 and output tokens on the continuation state (`LlmContinuationState.InputTokens` and `OutputTokens`). The
 Responses and Codex estimates do not use them: a reported count describes the earlier request it answered,
-not the one being measured. They tokenize the actual projected request and, on Codex, add the pinned 0.179.0
+not the one being measured. They tokenize the actual projected request and, on Codex, add the pinned 0.180.0
 CLI's coarse encrypted-content length approximation, and report `Estimated`. Omission descriptors are not
 replacement attachment input and do not discard the estimate. Compaction-request usage never becomes replacement occupancy. Other providers do not inherit
 this heuristic. Codex and Claude CLI estimates count inline attachments and binary tool output with
@@ -4677,11 +4677,11 @@ other models offer `Minimal` to `ExtraHigh`. The catalog also supplies each mode
 verbosity, Fast service-tier offer, Daybreak security-access offer, short notice and usable share of its context
 window. The listing retains the provider's ETag as its version.
 
-The adapter targets Codex CLI `0.179.0`, independently of the Inference package version.
+The adapter targets Codex CLI `0.180.0`, independently of the Inference package version.
 Its `User-Agent`, `version` header and catalog `client_version` use that same version for discovery,
 generation and account usage. Additional `version` and `User-Agent` headers are reserved on this
 transport; other custom headers retain their existing policy. The reviewed upstream baseline is
-[`rust-v0.179.0`](https://github.com/openai/codex/releases/tag/rust-v0.179.0). A model with
+[`rust-v0.180.0`](https://github.com/openai/codex/releases/tag/rust-v0.180.0). A model with
 `supports_experimental_context` uses its `max_context_window`. Other catalog limits use `context_window`, falling back
 to `max_context_window` only when the former is absent or null. A whole-number
 `effective_context_window_percent` from 1 through 100 reduces that physical limit to the usable context window.
@@ -4693,7 +4693,7 @@ offer require it. A required-Daybreak model always sends its advertised Daybreak
 provider-neutral service-tier choice and sends the provider's `priority` tier.
 
 Upstream defines the release number in `codex-rs/Cargo.toml` under `[workspace.package]`.
-The tagged release source carries `0.179.0` as the Cargo workspace package version. The release workflow runs on
+The tagged release source carries `0.180.0` as the Cargo workspace package version. The release workflow runs on
 `rust-v*.*.*` tags and requires the tag to match that package version. Cargo supplies the same metadata to upstream's
 `User-Agent` and `version` header. Connect's compatibility pin matches the selected release metadata, not the
 Inference package version.

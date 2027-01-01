@@ -21,8 +21,8 @@ public sealed class DirectCodexTests
         int generations = 0;
         using var handler = new Handler(request =>
         {
-            Assert.Equal("0.179.0", Assert.Single(request.Headers.GetValues("version")));
-            Assert.Equal("Darkspyre.Inference.Connect.LLM/0.179.0", request.Headers.UserAgent.ToString());
+            Assert.Equal("0.180.0", Assert.Single(request.Headers.GetValues("version")));
+            Assert.Equal("Darkspyre.Inference.Connect.LLM/0.180.0", request.Headers.UserAgent.ToString());
             Assert.Equal("account", Assert.Single(request.Headers.GetValues("ChatGPT-Account-ID")));
             Assert.Equal("darkspyre-inference-connect", Assert.Single(request.Headers.GetValues("originator")));
             Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
@@ -32,7 +32,7 @@ public sealed class DirectCodexTests
             if (path == "/backend-api/codex/models")
             {
                 Assert.Equal(HttpMethod.Get, request.Method);
-                Assert.Equal("?client_version=0.179.0", request.RequestUri.Query);
+                Assert.Equal("?client_version=0.180.0", request.RequestUri.Query);
                 HttpResponseMessage catalog = Json("""
                     {"models":[
                         {"slug":"first","display_name":"First model","priority":1,"context_window":32000},
@@ -207,7 +207,7 @@ public sealed class DirectCodexTests
         LlmCitation citation = Assert.Single(first.Citations);
         Assert.Equal("https://www.nasa.gov/humans-in-space/artemis/", citation.Url);
         Assert.Equal("NASA Artemis", citation.Title);
-        Assert.Equal("0.179.0", handler.Headers["version"]);
+        Assert.Equal("0.180.0", handler.Headers["version"]);
         using (JsonDocument sent = JsonDocument.Parse(handler.Body!))
         {
             Assert.Equal("web_search", Assert.Single(sent.RootElement.GetProperty("tools").EnumerateArray()).GetProperty("type").GetString());

@@ -18,7 +18,7 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
     : ResponsesLlmClientBase(http), ILlmAccountUsageClient, ILlmCatalogCapabilities, ICodexEntryOwner, IDisposable
 {
     internal const string DefaultEndpoint = "https://chatgpt.com/backend-api/codex";
-    private const string CodexCompatibilityVersion = "0.179.0";
+    private const string CodexCompatibilityVersion = "0.180.0";
 
     /// <summary>The CLI's enrollment link for security access; the catalog carries no field for it (7.2, comment 21185).</summary>
     private const string SecurityAccessEnrollmentUrl = "https://chatgpt.com/admin/status-and-access";
@@ -62,7 +62,7 @@ internal sealed class OpenAiCodexLlmClient(HttpClient http)
         {
             if (item["type"]?.GetValue<string>() is not ("reasoning" or "compaction" or "compaction_summary")
                 || item["encrypted_content"] is not { } cipher) continue;
-            // Codex 0.179.0 estimates decoded bytes minus fixed framing, then four bytes per token.
+            // Codex 0.180.0 estimates decoded bytes minus fixed framing, then four bytes per token.
             // A CLR string's int length keeps both multiplications below long overflow.
             long bytes = Math.Max(0, cipher.GetValue<string>().Length * 3L / 4 - 650);
             cipherTokens = checked(cipherTokens + (bytes + 3) / 4);
